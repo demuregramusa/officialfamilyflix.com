@@ -15,7 +15,21 @@ const DEMURE_PLATFORMS: PlatformCard[] = [
     name: "DemureGram",
     tagline: "Connect with creators, stories, reels, and live community drops.",
     badge: "Social",
-    url: "https://demuregram.com",
+    url: "https://demuregram.org",
+  },
+  {
+    id: "chatdpi",
+    name: "ChatDPI AI",
+    tagline: "Generative image & video synthesis (FLUX.2 & Wan2.2) plus Sync autonomous coding.",
+    badge: "AI Platform",
+    url: "https://chat.demuregram.org",
+  },
+  {
+    id: "platform",
+    name: "Demure Platform & Sync",
+    tagline: "API console, Sync full-stack AI engineering, and unified billing.",
+    badge: "Developers",
+    url: "https://platform.demuregram.org",
   },
   {
     id: "brinn",
@@ -30,13 +44,6 @@ const DEMURE_PLATFORMS: PlatformCard[] = [
     tagline: "Smart reserve vaults, instant card controls & automated cash flow.",
     badge: "Finance",
     url: "https://cashout.demuregram.com",
-  },
-  {
-    id: "chatdpi",
-    name: "ChatDPI AI",
-    tagline: "Ask, build, and research faster with Demure Platforms AI assistant.",
-    badge: "AI Platform",
-    url: "https://chat.demuregram.com",
   },
 ];
 

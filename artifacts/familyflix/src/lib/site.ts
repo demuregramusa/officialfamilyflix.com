@@ -5,7 +5,7 @@ export const site = {
   description:
     "FamilyFlix By DemureGram streams classic public-domain films, Creative Commons favorites, and verified licensed titles 100% free for the whole family. Originally founded in 2023 as Movie Source and rebranded in 2026 to FamilyFlix under DemureGram, led by Founder & CEO Prisandra T. Taylor.",
   shortDescription: "Free movies and classic films for the whole family.",
-  url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://familyflix.demuregram.com",
+  url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://familyflix.demuregram.org",
   locale: "en-US",
   language: "English (US)",
   category: "Entertainment",
