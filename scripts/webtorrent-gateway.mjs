@@ -230,13 +230,68 @@ const server = http.createServer(async (req, res) => {
         headers["Content-Range"] = `bytes ${range.start}-${range.end}/${file.length}`;
       }
 
-      res.writeHead(range.partial ? 206 : 200, headers);
       if (req.method === "HEAD") {
+        res.writeHead(range.partial ? 206 : 200, headers);
         res.end();
         return;
       }
 
       const stream = file.createReadStream({ start: range.start, end: range.end });
+      const firstChunk = await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          stream.destroy();
+          reject(new Error(`No BitTorrent peer data received within 6000ms (peers=${torrent.numPeers}).`));
+        }, 6000);
+        const onData = (chunk) => {
+          if (settled) return;
+          settled = true;
+          stream.pause();
+          cleanup();
+          resolve(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        };
+        const onEnd = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(null);
+        };
+        const onError = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onAborted = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          stream.destroy();
+          reject(new Error("Client aborted."));
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          stream.removeListener("data", onData);
+          stream.removeListener("end", onEnd);
+          stream.removeListener("error", onError);
+          req.removeListener("aborted", onAborted);
+        };
+        stream.on("data", onData);
+        stream.once("end", onEnd);
+        stream.once("error", onError);
+        req.once("aborted", onAborted);
+      });
+
+      res.writeHead(range.partial ? 206 : 200, headers);
+      if (firstChunk && firstChunk.length > 0) res.write(firstChunk);
+      if (firstChunk === null) {
+        res.end();
+        return;
+      }
+
       stream.once("error", (err) => {
         if (!res.headersSent) res.writeHead(503);
         res.destroy(err);
@@ -245,6 +300,7 @@ const server = http.createServer(async (req, res) => {
       res.once("close", () => {
         if (!res.writableEnded) stream.destroy();
       });
+      stream.resume();
       stream.pipe(res);
     } catch (err) {
       if (!res.headersSent) {
