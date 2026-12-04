@@ -13,7 +13,6 @@ export interface CatalogTitleData {
   posterUrl?: string | null;
   backdropUrl?: string | null;
   featured?: boolean;
-  hasDirectStream?: boolean;
 }
 
 export interface SubgenreDefinition {

@@ -63,7 +63,6 @@ class CatalogService {
           m.backdrop_url as "backdropUrl",
           m.creator_attribution as "creatorAttribution",
           m.featured,
-          BOOL_OR(va.id IS NOT NULL AND (va.mp4_url IS NOT NULL OR va.hls_url IS NOT NULL)) as "hasDirectStream",
           COALESCE(array_agg(DISTINCT g.name) FILTER (WHERE g.name IS NOT NULL), '{}') as genres,
           COALESCE(array_agg(DISTINCT c.value) FILTER (WHERE c.value IS NOT NULL), '{}') as cast
         FROM movies m
@@ -74,13 +73,12 @@ class CatalogService {
           WHERE t.playback_status = 'active' AND t.rights_status = 'approved'
           GROUP BY ims.movie_id
         ) ts ON ts.movie_id = m.id
-        LEFT JOIN video_assets va ON va.movie_id = m.id AND va.status = 'ready'
         LEFT JOIN movie_genres mg ON m.id = mg.movie_id
         LEFT JOIN genres g ON mg.genre_id = g.id
         LEFT JOIN LATERAL jsonb_array_elements_text(m.cast) c(value) ON true
         WHERE m.status = 'published'
         GROUP BY m.id, m.slug, m.name, m.kind, m.synopsis, m.year, m.rating, m.score, m.poster_url, m.backdrop_url, m.creator_attribution, m.featured, ts.max_seeders
-        ORDER BY BOOL_OR(va.id IS NOT NULL AND (va.mp4_url IS NOT NULL OR va.hls_url IS NOT NULL)) DESC, m.featured DESC, COALESCE(ts.max_seeders, 0) DESC, m.published_at DESC NULLS LAST, m.created_at DESC
+        ORDER BY m.featured DESC, COALESCE(ts.max_seeders, 0) DESC, m.published_at DESC NULLS LAST, m.created_at DESC
       `;
 
       const result = await client.query(query);
@@ -105,7 +103,6 @@ class CatalogService {
           posterUrl,
           backdropUrl,
           featured: Boolean(r.featured),
-          hasDirectStream: Boolean(r.hasDirectStream),
         };
       });
 
@@ -358,24 +355,12 @@ class CatalogService {
       items: pool.slice(0, 20),
     });
 
-    const instantPlay = movies.filter((t) => t.hasDirectStream);
-
     return {
-      ...(instantPlay.length > 0
-        ? {
-            "instant-play": buildRow(
-              "Instant Play Classics",
-              "Direct HTTPS full-length films ready to stream in < 1 second",
-              "classics",
-              instantPlay,
-            ),
-          }
-        : {}),
       "trending-movies": buildRow(
         "Trending Movies",
         "Most watched by FamilyFlix viewers this week",
         "trending-movies",
-        [...movies].sort((a, b) => Number(Boolean(b.hasDirectStream)) - Number(Boolean(a.hasDirectStream)) || b.score - a.score || (b.year || 0) - (a.year || 0)),
+        [...movies].sort((a, b) => b.score - a.score || (b.year || 0) - (a.year || 0)),
       ),
       "trending-tv": buildRow(
         "Trending TV Shows",
@@ -511,9 +496,7 @@ class CatalogService {
   // -------------------------------------------------------------
   public getFeaturedHeroTitles(): CatalogTitleData[] {
     if (this.cachedHeroTitles) return this.cachedHeroTitles;
-    const featured = this.titles
-      .filter((t) => t.featured && t.backdropUrl)
-      .sort((a, b) => Number(Boolean(b.hasDirectStream)) - Number(Boolean(a.hasDirectStream)) || b.score - a.score);
+    const featured = this.titles.filter((t) => t.featured && t.backdropUrl);
     if (featured.length >= 6) {
       return featured.slice(0, 8);
     }

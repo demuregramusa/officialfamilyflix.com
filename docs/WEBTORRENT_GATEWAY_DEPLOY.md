@@ -21,19 +21,19 @@ npm install webtorrent@3.0.21
 PORT=8080 node scripts/webtorrent-gateway.mjs
 ```
 
-### Expose via Cloudflare Tunnel (`familyflix-origin.demuregram.com`)
+### Expose via Cloudflare Tunnel (`familyflix-origin.demuregram.org`)
 ```bash
 cloudflared tunnel run --url http://localhost:8080 familyflix-origin
 ```
 Verify health:
 ```bash
-curl https://familyflix-origin.demuregram.com/health
+curl https://familyflix-origin.demuregram.org/health
 # {"ok":true,"service":"familyflix-webtorrent-gateway",...}
 ```
 
 ## 2. Connect to FamilyFlix (No SSH Needed)
 1. Open **Admin Studio → Site Settings** (`https://familyflix.demuregram.org/admin/settings`).
-2. Paste `https://familyflix-origin.demuregram.com` into **WebTorrent Media Gateway URL**.
+2. Paste `https://familyflix-origin.demuregram.org` into **WebTorrent Media Gateway URL**.
 3. Click **Test Connection** to confirm `/health` responds, then click **Save Gateway**.
 
-*(Alternatively set `WEBTORRENT_GATEWAY_URL=https://familyflix-origin.demuregram.com` in `~/apps/familyflix/.env` and restart the Node app.)*
+*(Alternatively set `WEBTORRENT_GATEWAY_URL=https://familyflix-origin.demuregram.org` in `~/apps/familyflix/.env` and restart the Node app.)*
