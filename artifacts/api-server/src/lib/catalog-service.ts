@@ -338,144 +338,156 @@ class CatalogService {
   // -------------------------------------------------------------
   // HOMEPAGE CURATED ROWS (All 22 requested collections)
   // -------------------------------------------------------------
-  public getCuratedRows(): Record<string, { title: string; subtitle?: string; slug?: string; items: CatalogTitleData[] }> {
+  public getCuratedRows(): Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> {
     if (this.cachedCuratedRows) return this.cachedCuratedRows;
     const movies = this.titles.filter((t) => t.kind === "movie");
     const series = this.titles.filter((t) => t.kind === "series");
+    const buildRow = (
+      title: string,
+      subtitle: string,
+      slug: string,
+      pool: CatalogTitleData[],
+    ) => ({
+      title,
+      subtitle,
+      slug,
+      totalCount: pool.length,
+      items: pool.slice(0, 20),
+    });
 
     return {
-      "trending-movies": {
-        title: "Trending Movies",
-        subtitle: "Most watched by FamilyFlix viewers this week",
-        slug: "trending-movies",
-        items: [...movies].sort((a, b) => b.score - a.score || (b.year || 0) - (a.year || 0)).slice(0, 20),
-      },
-      "trending-tv": {
-        title: "Trending TV Shows",
-        subtitle: "Popular public domain & classic television series",
-        slug: "trending-tv",
-        items: [...series].sort((a, b) => (b.year || 0) - (a.year || 0)).slice(0, 20),
-      },
-      "popular-movies": {
-        title: "Popular Movies",
-        subtitle: "Audience favorites and celebrated crowd-pleasers",
-        slug: "popular-movies",
-        items: [...movies].filter((t) => t.score >= 70).slice(0, 20),
-      },
-      "popular-tv": {
-        title: "Popular TV Shows",
-        subtitle: "Top-rated multi-episode drama, comedy, and crime",
-        slug: "popular-tv",
-        items: [...series].slice(0, 20),
-      },
-      "recently-added-movies": {
-        title: "Recently Added Movies",
-        subtitle: "Freshly restored titles ready for streaming",
-        slug: "recently-added-movies",
-        items: [...movies].slice(0, 20),
-      },
-      "recently-added-tv": {
-        title: "Recently Added TV Shows",
-        subtitle: "Latest complete seasons and episodic series",
-        slug: "recently-added-tv",
-        items: [...series].slice(0, 20),
-      },
-      "new-releases": {
-        title: "New Releases",
-        subtitle: "Modern public domain and creative commons releases (2020–2026)",
-        slug: "new-releases",
-        items: this.titles.filter((t) => t.year && t.year >= 2020).slice(0, 20),
-      },
-      "classic-movies": {
-        title: "Classic Movies",
-        subtitle: "Golden age Hollywood and silver screen masterpieces",
-        slug: "classics",
-        items: movies.filter((t) => t.year && t.year <= 1975).slice(0, 20),
-      },
-      "popular-series": {
-        title: "Popular Series",
-        subtitle: "Binge-worthy sagas across crime, reality, and family",
-        slug: "popular-series",
-        items: series.slice(0, 20),
-      },
-      "family-favorites": {
-        title: "Family Favorites",
-        subtitle: "Wholesome animation, animal tales, and feel-good adventures",
-        slug: "family-movies",
-        items: this.titles.filter((t) => t.genres.includes("Family") || t.genres.includes("Animation")).slice(0, 20),
-      },
-      "award-winning": {
-        title: "Award-Winning Movies",
-        subtitle: "Critically acclaimed cinema scoring 80% or higher",
-        slug: "arthouse-films",
-        items: movies.filter((t) => t.score >= 75).slice(0, 20),
-      },
-      "top-documentaries": {
-        title: "Top Documentaries",
-        subtitle: "Wildlife, true history, and inspiring true stories",
-        slug: "documentary",
-        items: this.titles.filter((t) => t.genres.includes("Documentary")).slice(0, 20),
-      },
-      "popular-anime": {
-        title: "Popular Anime",
-        subtitle: "Japanese animation, fantasy quests, and stylized action",
-        slug: "anime",
-        items: this.titles.filter((t) => t.genres.includes("Animation") && /anime|manga|japan|tokyo|mecha|ninja|samurai/i.test(t.name + " " + t.synopsis)).slice(0, 20),
-      },
-      "horror-favorites": {
-        title: "Horror Favorites",
-        subtitle: "Creepy creatures, classic haunted houses, and slashers",
-        slug: "horror",
-        items: this.titles.filter((t) => t.genres.includes("Horror")).slice(0, 20),
-      },
-      "action-adventure": {
-        title: "Action & Adventure",
-        subtitle: "Explosive showdowns, treasure hunts, and high-stakes missions",
-        slug: "action",
-        items: this.titles.filter((t) => t.genres.includes("Action") || t.genres.includes("Adventure")).slice(0, 20),
-      },
-      "comedy-favorites": {
-        title: "Comedy Favorites",
-        subtitle: "Non-stop laughs, screwball misadventures, and comedy specials",
-        slug: "comedy",
-        items: this.titles.filter((t) => t.genres.includes("Comedy")).slice(0, 20),
-      },
-      "romance-favorites": {
-        title: "Romance Favorites",
-        subtitle: "Timeless love stories, passionate pairings, and meet-cutes",
-        slug: "romance",
-        items: this.titles.filter((t) => t.genres.includes("Romance")).slice(0, 20),
-      },
-      "sci-fi-fantasy": {
-        title: "Sci-Fi & Fantasy",
-        subtitle: "Cosmic voyages, distant galaxies, and mythical realms",
-        slug: "sci-fi-fantasy",
-        items: this.titles.filter((t) => t.genres.includes("Sci-Fi") || t.genres.includes("Fantasy")).slice(0, 20),
-      },
-      "crime-mystery": {
-        title: "Crime & Mystery",
-        subtitle: "Hardboiled detectives, bank capers, and whodunits",
-        slug: "mystery",
-        items: this.titles.filter((t) => t.genres.includes("Crime") || t.genres.includes("Mystery")).slice(0, 20),
-      },
-      "hidden-gems": {
-        title: "Hidden Gems",
-        subtitle: "Overlooked cult favorites and unforgettable indie finds",
-        slug: "indie-films",
-        items: this.titles.filter((t) => t.score >= 65 && !t.featured).slice(0, 20),
-      },
-      "top-rated-movies": {
-        title: "Top-Rated Movies",
-        subtitle: "Highest rated films in the catalog",
-        slug: "top-rated-movies",
-        items: [...movies].sort((a, b) => b.score - a.score).slice(0, 20),
-      },
-      "top-rated-tv": {
-        title: "Top-Rated TV Shows",
-        subtitle: "Top-rated multi-episode drama and crime series",
-        slug: "top-rated-tv",
-        items: [...series].sort((a, b) => b.score - a.score).slice(0, 20),
-      },
+      "trending-movies": buildRow(
+        "Trending Movies",
+        "Most watched by FamilyFlix viewers this week",
+        "trending-movies",
+        [...movies].sort((a, b) => b.score - a.score || (b.year || 0) - (a.year || 0)),
+      ),
+      "trending-tv": buildRow(
+        "Trending TV Shows",
+        "Popular public domain & classic television series",
+        "trending-tv",
+        [...series].sort((a, b) => (b.year || 0) - (a.year || 0)),
+      ),
+      "popular-movies": buildRow(
+        "Popular Movies",
+        "Audience favorites and celebrated crowd-pleasers",
+        "popular-movies",
+        movies.filter((t) => t.score >= 70),
+      ),
+      "popular-tv": buildRow(
+        "Popular TV Shows",
+        "Top-rated multi-episode drama, comedy, and crime",
+        "popular-tv",
+        series,
+      ),
+      "recently-added-movies": buildRow(
+        "Recently Added Movies",
+        "Freshly restored titles ready for streaming",
+        "recently-added-movies",
+        movies,
+      ),
+      "recently-added-tv": buildRow(
+        "Recently Added TV Shows",
+        "Latest complete seasons and episodic series",
+        "recently-added-tv",
+        series,
+      ),
+      "new-releases": buildRow(
+        "New Releases",
+        "Modern public domain and creative commons releases (2020–2026)",
+        "new-releases",
+        this.titles.filter((t) => t.year && t.year >= 2020),
+      ),
+      "classic-movies": buildRow(
+        "Classic Movies",
+        "Golden age Hollywood and silver screen masterpieces",
+        "classics",
+        movies.filter((t) => t.year && t.year <= 1975),
+      ),
+      "popular-series": buildRow(
+        "Popular Series",
+        "Binge-worthy sagas across crime, reality, and family",
+        "popular-series",
+        series,
+      ),
+      "family-favorites": buildRow(
+        "Family Favorites",
+        "Wholesome animation, animal tales, and feel-good adventures",
+        "family-movies",
+        this.titles.filter((t) => t.genres.includes("Family") || t.genres.includes("Animation")),
+      ),
+      "award-winning": buildRow(
+        "Award-Winning Movies",
+        "Critically acclaimed cinema scoring 80% or higher",
+        "arthouse-films",
+        movies.filter((t) => t.score >= 75),
+      ),
+      "top-documentaries": buildRow(
+        "Top Documentaries",
+        "Wildlife, true history, and inspiring true stories",
+        "documentary",
+        this.titles.filter((t) => t.genres.includes("Documentary")),
+      ),
+      "popular-anime": buildRow(
+        "Popular Anime",
+        "Japanese animation, fantasy quests, and stylized action",
+        "anime",
+        this.titles.filter((t) => t.genres.includes("Animation") && /anime|manga|japan|tokyo|mecha|ninja|samurai/i.test(t.name + " " + t.synopsis)),
+      ),
+      "horror-favorites": buildRow(
+        "Horror Favorites",
+        "Creepy creatures, classic haunted houses, and slashers",
+        "horror",
+        this.titles.filter((t) => t.genres.includes("Horror")),
+      ),
+      "action-adventure": buildRow(
+        "Action & Adventure",
+        "Explosive showdowns, treasure hunts, and high-stakes missions",
+        "action",
+        this.titles.filter((t) => t.genres.includes("Action") || t.genres.includes("Adventure")),
+      ),
+      "comedy-favorites": buildRow(
+        "Comedy Favorites",
+        "Non-stop laughs, screwball misadventures, and comedy specials",
+        "comedy",
+        this.titles.filter((t) => t.genres.includes("Comedy")),
+      ),
+      "romance-favorites": buildRow(
+        "Romance Favorites",
+        "Timeless love stories, passionate pairings, and meet-cutes",
+        "romance",
+        this.titles.filter((t) => t.genres.includes("Romance")),
+      ),
+      "sci-fi-fantasy": buildRow(
+        "Sci-Fi & Fantasy",
+        "Cosmic voyages, distant galaxies, and mythical realms",
+        "sci-fi-fantasy",
+        this.titles.filter((t) => t.genres.includes("Sci-Fi") || t.genres.includes("Fantasy")),
+      ),
+      "crime-mystery": buildRow(
+        "Crime & Mystery",
+        "Hardboiled detectives, bank capers, and whodunits",
+        "mystery",
+        this.titles.filter((t) => t.genres.includes("Crime") || t.genres.includes("Mystery")),
+      ),
+      "hidden-gems": buildRow(
+        "Hidden Gems",
+        "Overlooked cult favorites and unforgettable indie finds",
+        "indie-films",
+        this.titles.filter((t) => t.score >= 65 && !t.featured),
+      ),
+      "top-rated-movies": buildRow(
+        "Top-Rated Movies",
+        "Highest rated films in the catalog",
+        "top-rated-movies",
+        [...movies].sort((a, b) => b.score - a.score),
+      ),
+      "top-rated-tv": buildRow(
+        "Top-Rated TV Shows",
+        "Top-rated multi-episode drama and crime series",
+        "top-rated-tv",
+        [...series].sort((a, b) => b.score - a.score),
+      ),
     };
   }
 

@@ -41,6 +41,38 @@ async function serveTorrentMedia(
   headOnly = false,
   episodeId?: string,
 ): Promise<void> {
+  const gatewayBase = process.env.WEBTORRENT_GATEWAY_URL?.trim().replace(/\/+$/, "");
+  if (gatewayBase && /^https?:\/\//i.test(gatewayBase)) {
+    try {
+      const upstreamUrl = `${gatewayBase}${request.originalUrl}`;
+      const upstreamHeaders: Record<string, string> = {};
+      const rangeHeader = request.header("range");
+      if (rangeHeader) upstreamHeaders.range = rangeHeader;
+      const upstream = await fetch(upstreamUrl, {
+        method: headOnly || request.method === "HEAD" ? "HEAD" : "GET",
+        headers: upstreamHeaders,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (upstream.ok || upstream.status === 206) {
+        response.status(upstream.status);
+        for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
+          const val = upstream.headers.get(h);
+          if (val) response.setHeader(h, val);
+        }
+        response.setHeader("Cache-Control", "private, no-store");
+        if (headOnly || request.method === "HEAD" || !upstream.body) {
+          response.end();
+          return;
+        }
+        const { Readable } = await import("node:stream");
+        Readable.fromWeb(upstream.body as any).pipe(response);
+        return;
+      }
+    } catch (err) {
+      request.log?.warn({ err, slug }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
+    }
+  }
+
   const row = await getPublicCatalogRowBySlug(slug);
   const expectedUrl = episodeId
     ? `/api/playback/${encodeURIComponent(slug)}/episodes/${encodeURIComponent(episodeId)}/media`
@@ -94,6 +126,90 @@ async function serveTorrentMedia(
     return;
   }
   const contentLength = range.end - range.start + 1;
+  if (headOnly || request.method === "HEAD") {
+    response.status(range.partial ? 206 : 200);
+    response.setHeader("Accept-Ranges", "bytes");
+    response.setHeader("Content-Type", media.contentType);
+    response.setHeader("Content-Length", String(contentLength));
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Content-Disposition", `inline; filename="familyflix-${row.movie.slug}.mp4"`);
+    if (range.partial) {
+      response.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${media.length}`);
+    }
+    response.end();
+    return;
+  }
+
+  let stream: NodeJS.ReadableStream;
+  try {
+    stream = media.createReadStream({ start: range.start, end: range.end });
+  } catch {
+    response.status(403).json({ error: "This torrent source is no longer active." });
+    return;
+  }
+
+  // Wait up to 5.5s for the first media chunk before committing headers so
+  // blocked P2P environments fail fast cleanly instead of hanging <video>.
+  const firstChunk = await new Promise<Buffer | null>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      (stream as any).destroy?.();
+      reject(new Error("No peer data received within 5500ms."));
+    }, 5500);
+
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
+      settled = true;
+      (stream as any).pause?.();
+      cleanup();
+      resolve(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(null);
+    };
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onAborted = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      (stream as any).destroy?.();
+      reject(new Error("Client aborted stream request."));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      stream.removeListener("data", onData);
+      stream.removeListener("end", onEnd);
+      stream.removeListener("error", onError);
+      request.removeListener("aborted", onAborted);
+    };
+    stream.on("data", onData);
+    stream.once("end", onEnd);
+    stream.once("error", onError);
+    request.once("aborted", onAborted);
+  }).catch((error: Error) => {
+    request.log?.warn({ titleId: row.movie.id, torrentId: source.id, err: error }, "Torrent peer data stalled before first byte");
+    if (!response.headersSent) {
+      response.status(503).json({
+        error: "Unable to connect to BitTorrent peers from this server (outbound P2P ports may be restricted by hosting firewall). Configure WEBTORRENT_GATEWAY_URL or attach a direct HTTPS MP4/HLS source.",
+      });
+    }
+    return undefined;
+  });
+
+  if (firstChunk === undefined || response.headersSent) return;
+
   response.status(range.partial ? 206 : 200);
   response.setHeader("Accept-Ranges", "bytes");
   response.setHeader("Content-Type", media.contentType);
@@ -104,27 +220,25 @@ async function serveTorrentMedia(
   if (range.partial) {
     response.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${media.length}`);
   }
-  if (headOnly || request.method === "HEAD") {
+
+  if (firstChunk && firstChunk.length > 0) {
+    response.write(firstChunk);
+  }
+  if (firstChunk === null) {
     response.end();
     return;
   }
 
-  let stream;
-  try {
-    stream = media.createReadStream({ start: range.start, end: range.end });
-  } catch {
-    response.status(403).json({ error: "This torrent source is no longer active." });
-    return;
-  }
   stream.once("error", (error) => {
     request.log?.warn({ titleId: row.movie.id, torrentId: source.id, err: error }, "Torrent stream ended with an error");
     if (!response.headersSent) response.status(503);
     response.destroy(error);
   });
-  request.once("aborted", () => stream.destroy());
+  request.once("aborted", () => (stream as any).destroy?.());
   response.once("close", () => {
-    if (!response.writableEnded) stream.destroy();
+    if (!response.writableEnded) (stream as any).destroy?.();
   });
+  (stream as any).resume?.();
   stream.pipe(response);
 }
 

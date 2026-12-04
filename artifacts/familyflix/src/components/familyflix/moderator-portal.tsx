@@ -277,7 +277,7 @@ export function ModeratorPortal() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {titlesQuery.data?.slice(0, 20).map((t) => (
+                {titlesQuery.data?.map((t) => (
                   <tr key={t.id} className="hover:bg-white/[0.02]">
                     <td className="p-4 font-bold text-white">
                       <div>{t.name}</div>

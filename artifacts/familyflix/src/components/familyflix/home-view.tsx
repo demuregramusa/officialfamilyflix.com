@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
+import { Link } from "wouter";
 import { HeroCarousel } from "./hero-carousel";
 import { CuratedRow } from "./curated-row";
 import { ContinueWatchingRow } from "./continue-watching-row";
-import { ShieldCheck, Clapperboard, Sparkles } from "lucide-react";
+import { ShieldCheck, Clapperboard, Sparkles, Film, Tv } from "lucide-react";
 import { useProfile } from "@/lib/profile-context";
 
 interface CuratedCollection {
@@ -10,6 +11,8 @@ interface CuratedCollection {
   title: string;
   subtitle: string;
   badge?: string;
+  slug?: string;
+  totalCount?: number;
   items: any[];
 }
 
@@ -21,6 +24,7 @@ export function HomeView() {
   const cacheKey = isKidsMode ? "kids" : "standard";
   const [collections, setCollections] = useState<CuratedCollection[]>(() => cachedHomeCollections[cacheKey] || []);
   const [personalizedItems, setPersonalizedItems] = useState<any[]>(() => cachedHomePersonalized[cacheKey] || []);
+  const [catalogStats, setCatalogStats] = useState<{ total: number; movies: number; series: number } | null>(null);
   const [loading, setLoading] = useState(() => !cachedHomeCollections[cacheKey]?.length);
 
   useEffect(() => {
@@ -35,10 +39,13 @@ export function HomeView() {
     async function loadHomeContent() {
       try {
         if (!hasCached) setLoading(true);
-        // Load 22 Curated collections
+        // Load 22 Curated collections + live catalog totals
         const rowsPromise = fetch("/api/v1/home/curated-rows").then((r) =>
           r.ok ? r.json() : []
         );
+        const statsPromise = fetch("/api/v1/catalog/stats")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
 
         // Load personalized recommendations with repeat suppression
         const watchedHistory = JSON.parse(
@@ -60,7 +67,7 @@ export function HomeView() {
           }),
         }).then((r) => (r.ok ? r.json() : []));
 
-        const [rowsData, recData] = await Promise.all([rowsPromise, recPromise]);
+        const [rowsData, recData, statsData] = await Promise.all([rowsPromise, recPromise, statsPromise]);
 
         const safeRows = Array.isArray(rowsData) ? rowsData : [];
         const safeRecs = Array.isArray(recData) ? recData : [];
@@ -75,6 +82,9 @@ export function HomeView() {
         if (isMounted) {
           setCollections(safeRows);
           setPersonalizedItems(safeRecs);
+          if (statsData && typeof statsData.total === "number") {
+            setCatalogStats(statsData);
+          }
 
           // Update seen titles in session storage for repeat suppression
           const allNewSlugs = [
@@ -102,6 +112,31 @@ export function HomeView() {
     <div className="min-h-screen bg-[#0c1014] text-[#f5f5f5]">
       {/* 1. Tubi-Inspired Hero Carousel (5-8 rotating picks) */}
       <HeroCarousel />
+
+      {/* Live Catalog Strip */}
+      {catalogStats && catalogStats.total > 0 && (
+        <div className="mx-auto w-full max-w-[1600px] px-4 pt-5 sm:px-6 md:px-8 xl:px-12">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-white/80">
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-white">
+                <Sparkles size={14} className="text-purple-400" />
+                {catalogStats.total.toLocaleString()} Restored Catalog Titles
+              </span>
+              <span className="text-white/30">•</span>
+              <Link href="/movies" className="inline-flex items-center gap-1.5 font-semibold text-cyan-300 hover:underline">
+                <Film size={13} /> {catalogStats.movies.toLocaleString()} Movies
+              </Link>
+              <span className="text-white/30">•</span>
+              <Link href="/tv-shows" className="inline-flex items-center gap-1.5 font-semibold text-purple-300 hover:underline">
+                <Tv size={13} /> {catalogStats.series.toLocaleString()} TV Series
+              </Link>
+            </div>
+            <Link href="/categories" className="font-bold text-white/70 hover:text-white transition">
+              Browse All 44 Categories →
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* 2. Continue Watching Row */}
       <div className="relative z-10 mt-6 sm:mt-8">
@@ -137,11 +172,14 @@ export function HomeView() {
               title={col.title}
               subtitle={col.subtitle}
               badge={col.badge}
+              totalCount={col.totalCount}
               items={col.items}
               seeAllHref={
                 col.id.includes("tv") || col.id.includes("series")
                   ? "/tv-shows"
-                  : "/movies"
+                  : col.slug && !["trending-movies", "popular-movies", "recently-added-movies", "new-releases", "top-rated-movies"].includes(col.slug)
+                    ? `/category/${col.slug}`
+                    : "/movies"
               }
             />
           ))

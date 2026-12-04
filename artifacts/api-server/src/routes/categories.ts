@@ -56,6 +56,16 @@ router.get("/v1/categories/:slug", async (req, res) => {
   res.json(result);
 });
 
+// 3b. Live Catalog Stats (Total, Movies, TV Series)
+router.get("/v1/catalog/stats", async (_req, res) => {
+  await catalogService.ensureLoaded();
+  const all = catalogService.getAllTitles();
+  const movies = all.filter((t) => t.kind === "movie").length;
+  const series = all.filter((t) => t.kind === "series").length;
+  res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+  res.json({ total: all.length, movies, series });
+});
+
 // 4. Homepage Curated Content Rows (All 22 Collections)
 router.get("/v1/home/curated-rows", async (_req, res) => {
   await catalogService.ensureLoaded();
@@ -65,6 +75,7 @@ router.get("/v1/home/curated-rows", async (_req, res) => {
     title: val.title,
     subtitle: val.subtitle,
     slug: val.slug,
+    totalCount: val.totalCount,
     items: val.items,
   }));
   res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");

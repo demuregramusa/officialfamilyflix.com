@@ -11,6 +11,7 @@ interface CuratedRowProps {
   categorySlug?: string;
   badge?: string;
   seeAllHref?: string;
+  totalCount?: number;
   titles?: Title[];
   items?: Title[];
   className?: string;
@@ -22,6 +23,7 @@ export function CuratedRow({
   categorySlug,
   badge,
   seeAllHref,
+  totalCount,
   titles,
   items,
   className,
@@ -71,8 +73,10 @@ export function CuratedRow({
               </span>
             )}
             {rowTitles.length > 0 && (
-              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/60">
-                {rowTitles.length}
+              <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold text-white/75">
+                {totalCount && totalCount > rowTitles.length
+                  ? `${totalCount.toLocaleString()} titles`
+                  : `${rowTitles.length} titles`}
               </span>
             )}
           </div>

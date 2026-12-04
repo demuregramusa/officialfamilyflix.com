@@ -750,6 +750,19 @@ export function TubiPlayer({
     };
   }, [onTimeUpdate, onEnded, initialTime, performInitialSeek]);
 
+  // Prevent infinite "Loading presentation..." hangs if no stream bytes arrive within 12s
+  useEffect(() => {
+    if (!isBuffering || showingAd || hasError) return;
+    const stallTimer = setTimeout(() => {
+      const video = videoRef.current;
+      if (video && video.readyState < 3 && video.buffered.length === 0) {
+        setHasError(true);
+        setIsBuffering(false);
+      }
+    }, 12_000);
+    return () => clearTimeout(stallTimer);
+  }, [isBuffering, showingAd, hasError]);
+
   // Tubi Keyboard Shortcuts: Space/K (Play), Left/Right/J/L (Seek 10s), Up/Down (Volume), M (Mute), F (Fullscreen), C (Captions)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1218,25 +1231,30 @@ export function TubiPlayer({
       {/* -------------------- ERROR OVERLAY -------------------- */}
       {hasError && !showingAd ? (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/90 p-6 text-center">
-          <p className="text-base font-semibold text-white/90">
-            Playback is buffering or momentarily reconnecting.
+          <p className="text-base font-bold text-white">
+            Stream Unavailable or Timed Out
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              const video = videoRef.current;
-              if (video) {
-                setHasError(false);
-                setIsBuffering(true);
-                video.load();
-                video.play().catch(() => {});
-              }
-            }}
-            className="rounded-full bg-white px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-black transition hover:bg-white/90 shadow-xl"
-            style={{ color: "#000000" }}
-          >
-            Retry Stream
-          </button>
+          <p className="max-w-md text-xs leading-relaxed text-white/65">
+            No media bytes arrived from the stream gateway in time. If BitTorrent P2P peers are unreachable or blocked by the server firewall, configure <span className="font-mono text-white/85">WEBTORRENT_GATEWAY_URL</span> or attach a direct HTTPS MP4/HLS source in Admin.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                const video = videoRef.current;
+                if (video) {
+                  setHasError(false);
+                  setIsBuffering(true);
+                  video.load();
+                  video.play().catch(() => {});
+                }
+              }}
+              className="rounded-full bg-white px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-black transition hover:bg-white/90 shadow-xl"
+              style={{ color: "#000000" }}
+            >
+              Retry Stream
+            </button>
+          </div>
         </div>
       ) : null}
 
