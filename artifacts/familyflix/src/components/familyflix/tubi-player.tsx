@@ -1235,7 +1235,7 @@ export function TubiPlayer({
             Stream Unavailable or Timed Out
           </p>
           <p className="max-w-md text-xs leading-relaxed text-white/65">
-            No media bytes arrived from the stream gateway in time. If BitTorrent P2P peers are unreachable or blocked by the server firewall, configure <span className="font-mono text-white/85">WEBTORRENT_GATEWAY_URL</span> or attach a direct HTTPS MP4/HLS source in Admin.
+            No media bytes arrived from the stream gateway in time. BitTorrent P2P ports are blocked on this shared host or <span className="font-mono text-white/85">WEBTORRENT_GATEWAY_URL</span> is offline. Direct HTTPS Public Domain classics stream immediately.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
@@ -1254,6 +1254,12 @@ export function TubiPlayer({
             >
               Retry Stream
             </button>
+            <a
+              href="/watch/his-girl-friday"
+              className="rounded-full border border-purple-400/50 bg-purple-600/30 px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white transition hover:bg-purple-600/50 shadow-xl"
+            >
+              Watch Instant-Play Classic
+            </a>
           </div>
         </div>
       ) : null}
