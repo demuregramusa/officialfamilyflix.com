@@ -80,9 +80,17 @@ export function TubiPlayer({
     openSubscriptionModal,
   } = useSubscription();
 
-  // Pre-roll ad state - skip completely if VIP / Ad-Free subscriber
+  // Pre-roll & mid-roll ad state - skip completely if VIP / Ad-Free subscriber (60-120s spots, 10s skip)
   const [showingAd, setShowingAd] = useState(!hasAdFree);
-  const [adRemaining, setAdRemaining] = useState(5);
+  const showingAdRef = useRef(showingAd);
+  useEffect(() => {
+    showingAdRef.current = showingAd;
+  }, [showingAd]);
+
+  const [adDurationSec, setAdDurationSec] = useState(60);
+  const [adElapsedSec, setAdElapsedSec] = useState(0);
+  const [adSkipOffsetSec, setAdSkipOffsetSec] = useState(10);
+  const adRemaining = Math.max(0, adDurationSec - adElapsedSec);
   const [adCanSkip, setAdCanSkip] = useState(false);
   const [quality, setQuality] = useState("1080p Full HD (Uncapped)");
   const [isSavingOffline, setIsSavingOffline] = useState(false);
@@ -101,6 +109,9 @@ export function TubiPlayer({
   const [vastMediaUrl, setVastMediaUrl] = useState<string | null>(null);
   const [vastClickThrough, setVastClickThrough] = useState<string | null>(null);
   const [vastImpressions, setVastImpressions] = useState<string[]>([]);
+  const [adSponsorName, setAdSponsorName] = useState<string | null>(null);
+  const [adSponsorTitle, setAdSponsorTitle] = useState<string | null>(null);
+  const [adSponsorTagline, setAdSponsorTagline] = useState<string | null>(null);
   const [hasFiredImpression, setHasFiredImpression] = useState(false);
   const [adIsMuted, setAdIsMuted] = useState(true);
   const adVideoRef = useRef<HTMLVideoElement>(null);
@@ -130,10 +141,39 @@ export function TubiPlayer({
         if (!data) return;
         if (data.watermarkText) setWatermarkBrand(data.watermarkText);
         if (typeof data.watermarkEnabled === "boolean") setWatermarkEnabled(data.watermarkEnabled);
-        if (data.vastAdTagUrl) setVastTagUrl(data.vastAdTagUrl);
+        if (data.vastAdTagUrl) setVastTagUrl((prev) => prev || data.vastAdTagUrl);
       })
       .catch(() => {});
   }, []);
+
+  // Request pre-roll ad decision (60-120s runtime, 10s skip offset)
+  useEffect(() => {
+    if (hasAdFree) return;
+    let isMounted = true;
+    fetch(`/api/v1/ads/decision?placement=preroll&titleSlug=${encodeURIComponent(promotedTitle?.slug || "")}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!isMounted) return;
+        const ad = d?.data?.ads?.[0];
+        if (!ad) return;
+        if (ad.vastTagUrl) setVastTagUrl(ad.vastTagUrl);
+        if (ad.mediaUrl) setVastMediaUrl(ad.mediaUrl);
+        if (ad.clickThroughUrl) setVastClickThrough(ad.clickThroughUrl);
+        if (ad.advertiserName) setAdSponsorName(ad.advertiserName);
+        if (ad.title) setAdSponsorTitle(ad.title);
+        if (ad.tagline) setAdSponsorTagline(ad.tagline);
+        if (ad.durationSeconds) {
+          setAdDurationSec(Math.min(120, Math.max(60, Math.round(Number(ad.durationSeconds)))));
+        }
+        if (ad.skipOffsetSeconds) {
+          setAdSkipOffsetSec(Math.min(30, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [hasAdFree, promotedTitle?.slug]);
 
   // Fetch approved television-style commercial cue points for title
   useEffect(() => {
@@ -149,7 +189,7 @@ export function TubiPlayer({
       .catch(() => {});
   }, [hasAdFree, promotedTitle?.slug]);
 
-  // Parse VAST 3.0 / 4.0 XML Feed when showing pre-roll commercial
+  // Parse VAST 3.0 / 4.0 XML Feed when showing commercial
   useEffect(() => {
     if (!showingAd || !vastTagUrl || vastMediaUrl) return;
     const currentTagUrl = vastTagUrl;
@@ -168,18 +208,39 @@ export function TubiPlayer({
         const mp4Node = mediaNodes.find((m) => m.getAttribute("type")?.includes("mp4")) || mediaNodes[0];
         const mediaUrl = mp4Node?.textContent?.trim() || null;
 
+        // Extract VAST Duration (HH:MM:SS)
+        const durationText = xml.querySelector("Duration")?.textContent?.trim();
+        let parsedDurationSec: number | null = null;
+        if (durationText) {
+          const parts = durationText.split(":").map((p) => parseFloat(p));
+          if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+            parsedDurationSec = Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+          } else if (parts.length === 1 && Number.isFinite(parts[0])) {
+            parsedDurationSec = Math.round(parts[0]);
+          }
+        }
+
         // Extract Impression beacons
         const impNodes = Array.from(xml.querySelectorAll("Impression"));
         const impressions = impNodes.map((n) => n.textContent?.trim()).filter(Boolean) as string[];
 
-        // Extract ClickThrough
+        // Extract ClickThrough & Sponsor title
         const clickNode = xml.querySelector("ClickThrough");
         const clickThrough = clickNode?.textContent?.trim() || null;
+        const xmlTitle = xml.querySelector("AdTitle")?.textContent?.trim() || null;
+        const xmlAdvertiser = xml.querySelector("Advertiser")?.textContent?.trim() || null;
 
-        if (isMounted && mediaUrl) {
-          setVastMediaUrl(mediaUrl);
-          setVastClickThrough(clickThrough);
-          setVastImpressions(impressions);
+        if (isMounted) {
+          if (parsedDurationSec && parsedDurationSec > 0) {
+            setAdDurationSec(Math.min(120, Math.max(15, parsedDurationSec)));
+          }
+          if (xmlTitle) setAdSponsorTitle((prev) => prev || xmlTitle);
+          if (xmlAdvertiser) setAdSponsorName((prev) => prev || xmlAdvertiser);
+          if (mediaUrl) {
+            setVastMediaUrl(mediaUrl);
+            setVastClickThrough(clickThrough);
+            setVastImpressions(impressions);
+          }
         }
       } catch {
         // Fallback gracefully to default showcase
@@ -393,22 +454,18 @@ export function TubiPlayer({
     [isScrubbing, updateScrubTime, onTimeUpdate, duration]
   );
 
-  // Countdown for pre-roll ad (fast 5-second sponsor showcase, skippable in 2s)
+  // Ad elapsed timer (runs 60-120s without premature cutoff; pauses when video ad is paused)
   useEffect(() => {
     if (!showingAd) return;
     const timer = setInterval(() => {
-      setAdRemaining((prev) => {
-        if (prev <= 3) setAdCanSkip(true);
-        if (prev <= 1) {
-          clearInterval(timer);
-          setShowingAd(false);
-          return 0;
-        }
-        return prev - 1;
-      });
+      const adVid = adVideoRef.current;
+      if (vastMediaUrl && adVid && adVid.paused) {
+        return;
+      }
+      setAdElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [showingAd]);
+  }, [showingAd, vastMediaUrl]);
 
   const startMainVideoPlayback = useCallback((video: HTMLVideoElement | null) => {
     if (!video) return;
@@ -434,12 +491,13 @@ export function TubiPlayer({
   }, []);
 
   const handleSkipAd = useCallback(() => {
+    if (!adCanSkip) return;
     setShowingAd(false);
     if (adVideoRef.current) {
       adVideoRef.current.pause();
     }
     startMainVideoPlayback(videoRef.current);
-  }, [startMainVideoPlayback]);
+  }, [adCanSkip, startMainVideoPlayback]);
 
   const handleAdPlay = useCallback(() => {
     if (!hasFiredImpression && vastImpressions.length > 0) {
@@ -454,8 +512,21 @@ export function TubiPlayer({
 
   const handleAdEnded = useCallback(() => {
     setShowingAd(false);
+    if (adVideoRef.current) {
+      adVideoRef.current.pause();
+    }
     startMainVideoPlayback(videoRef.current);
   }, [startMainVideoPlayback]);
+
+  useEffect(() => {
+    if (!showingAd) return;
+    if (adElapsedSec >= adSkipOffsetSec && !adCanSkip) {
+      setAdCanSkip(true);
+    }
+    if (adElapsedSec >= adDurationSec) {
+      handleAdEnded();
+    }
+  }, [showingAd, adElapsedSec, adDurationSec, adSkipOffsetSec, adCanSkip, handleAdEnded]);
 
   const triggerPulse = useCallback((type: "play" | "pause") => {
     setPulseIcon(type);
@@ -657,18 +728,31 @@ export function TubiPlayer({
           setApproachingCue(null);
           video.pause();
           setIsPlaying(false);
-          setShowingAd(true);
-          setAdRemaining(15);
+          setAdElapsedSec(0);
+          setAdDurationSec(60);
+          setAdSkipOffsetSec(10);
           setAdCanSkip(false);
+          setHasFiredImpression(false);
+          setShowingAd(true);
 
-          // Request mid-roll ad decision from ad server
+          // Request mid-roll ad decision from ad server (60-120s spot)
           fetch(`/api/v1/ads/decision?placement=midroll&currentTime=${hit.timestampSeconds}&titleSlug=${encodeURIComponent(promotedTitle?.slug || "")}`)
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               const ad = d?.data?.ads?.[0];
-              if (ad?.vastTagUrl) setVastTagUrl(ad.vastTagUrl);
-              if (ad?.mediaUrl) setVastMediaUrl(ad.mediaUrl);
-              if (ad?.clickThroughUrl) setVastClickThrough(ad.clickThroughUrl);
+              if (!ad) return;
+              if (ad.vastTagUrl) setVastTagUrl(ad.vastTagUrl);
+              if (ad.mediaUrl) setVastMediaUrl(ad.mediaUrl);
+              if (ad.clickThroughUrl) setVastClickThrough(ad.clickThroughUrl);
+              if (ad.advertiserName) setAdSponsorName(ad.advertiserName);
+              if (ad.title) setAdSponsorTitle(ad.title);
+              if (ad.tagline) setAdSponsorTagline(ad.tagline);
+              if (ad.durationSeconds) {
+                setAdDurationSec(Math.min(120, Math.max(60, Math.round(Number(ad.durationSeconds)))));
+              }
+              if (ad.skipOffsetSeconds) {
+                setAdSkipOffsetSec(Math.min(30, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))));
+              }
             })
             .catch(() => {});
         }
@@ -725,6 +809,7 @@ export function TubiPlayer({
       setIsBuffering(false);
     };
     const onEndedInternal = () => {
+      if (showingAdRef.current) return;
       setIsPlaying(false);
       if (onEnded) onEnded();
     };
@@ -862,164 +947,152 @@ export function TubiPlayer({
   const adTitle = promotedTitle?.name || titleName;
   const adTagline = promotedTitle?.tagline || "Free streaming with zero subscription fees.";
 
+  const sponsorHref =
+    vastClickThrough ||
+    (typeof window !== "undefined" ? window.location.origin : "https://familyflix.demuregram.org");
+  const displaySponsorTitle = adSponsorTitle || adTitle;
+  const displaySponsorTagline = adSponsorTagline || adTagline;
+
   return (
-    <div
-      ref={containerRef}
-      onMouseMove={showControls}
-      onClick={showControls}
-      className="group relative aspect-video w-full max-h-[65vh] overflow-hidden rounded-2xl bg-black shadow-[0_30px_90px_-25px_rgba(0,0,0,0.95)] ring-1 ring-white/10 select-none"
-    >
-      {/* -------------------- PRE-ROLL AD SCREEN (NO OVERLAPPING, ZERO MOVIE POSTER) -------------------- */}
-      {showingAd ? (
-        <div className="absolute inset-0 z-30 overflow-hidden bg-[#0a0714] animate-fade-in select-none">
-          {vastMediaUrl ? (
-            <div className="absolute inset-0 z-10 flex items-center justify-center bg-black">
-              <video
-                ref={adVideoRef}
-                src={vastMediaUrl}
-                autoPlay
-                playsInline
-                muted={adIsMuted}
-                onPlay={handleAdPlay}
-                onEnded={handleAdEnded}
-                onClick={() => {
-                  if (vastClickThrough) {
-                    window.open(vastClickThrough, "_blank", "noopener,noreferrer");
-                  }
-                }}
-                className="h-full w-full object-contain cursor-pointer"
-              />
-              <div className="absolute bottom-16 left-4 sm:left-6 z-20 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setAdIsMuted((prev) => {
-                      if (adVideoRef.current) adVideoRef.current.muted = !prev;
-                      return !prev;
-                    });
+    <div className="space-y-2.5">
+      <div
+        ref={containerRef}
+        onMouseMove={showControls}
+        onClick={showControls}
+        className="group relative aspect-video w-full max-h-[65vh] overflow-hidden rounded-2xl bg-black shadow-[0_30px_90px_-25px_rgba(0,0,0,0.95)] ring-1 ring-white/10 select-none"
+      >
+        {/* -------------------- AD PLAYBACK VIEWPORT (CLEAN, ZERO PROMO OVERLAP) -------------------- */}
+        {showingAd ? (
+          <div className="absolute inset-0 z-30 overflow-hidden bg-[#0a0714] animate-fade-in select-none">
+            {vastMediaUrl ? (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-black">
+                <video
+                  ref={adVideoRef}
+                  src={vastMediaUrl}
+                  autoPlay
+                  playsInline
+                  muted={adIsMuted}
+                  onLoadedMetadata={(e) => {
+                    const dur = e.currentTarget.duration;
+                    if (Number.isFinite(dur) && dur > 0) {
+                      setAdDurationSec(Math.min(120, Math.max(15, Math.round(dur))));
+                    }
                   }}
-                  className="flex items-center gap-1.5 rounded-full bg-black/75 border border-white/20 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-black/90 transition shadow-lg"
-                >
-                  {adIsMuted ? <VolumeX size={14} className="text-amber-400" /> : <Volume2 size={14} className="text-white" />}
-                  <span>{adIsMuted ? "Unmute Ad" : "Mute"}</span>
-                </button>
-                {vastClickThrough && (
-                  <a
-                    href={vastClickThrough}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="flex items-center gap-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-black px-3.5 py-1.5 text-xs font-black backdrop-blur-md transition shadow-lg"
-                  >
-                    <span>Visit Sponsor</span>
-                    <ExternalLink size={12} strokeWidth={2.5} />
-                  </a>
-                )}
+                  onPlay={handleAdPlay}
+                  onEnded={handleAdEnded}
+                  onClick={() => {
+                    if (vastClickThrough) {
+                      window.open(vastClickThrough, "_blank", "noopener,noreferrer");
+                    }
+                  }}
+                  className="h-full w-full object-contain cursor-pointer"
+                />
               </div>
-            </div>
-          ) : (
-            <>
-              {/* Professional FAST Ad Commercial Slate */}
-              <div className="absolute inset-0 bg-gradient-to-br from-[#0e0820] via-[#150d2c] to-[#07040d]" />
-              <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,_rgba(124,58,237,0.22)_0%,_transparent_70%)]" />
-              <div className="absolute inset-0 ring-1 ring-inset ring-white/10 rounded-2xl pointer-events-none" />
+            ) : (
+              <>
+                {/* Clean Commercial Slate - Zero Text Collision */}
+                <div className="absolute inset-0 bg-gradient-to-br from-[#0e0820] via-[#150d2c] to-[#07040d]" />
+                <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,_rgba(124,58,237,0.22)_0%,_transparent_70%)]" />
+                <div className="absolute inset-0 ring-1 ring-inset ring-white/10 rounded-2xl pointer-events-none" />
 
-              {/* Minimal Center Brand Mark - Zero Text Collision */}
-              <div className="pointer-events-none absolute inset-x-0 top-14 bottom-20 hidden sm:flex items-center justify-center">
-                <div className="grid size-14 place-items-center rounded-2xl bg-white/[0.05] border border-white/10 shadow-2xl backdrop-blur-md">
-                  <BrandLogo className="size-8 fill-white/80 text-white/80" />
+                <div className="pointer-events-none absolute inset-x-0 top-14 bottom-16 hidden sm:flex items-center justify-center">
+                  <div className="grid size-14 place-items-center rounded-2xl bg-white/[0.05] border border-white/10 shadow-2xl backdrop-blur-md">
+                    <BrandLogo className="size-8 fill-white/80 text-white/80" />
+                  </div>
                 </div>
-              </div>
-            </>
-          )}
+              </>
+            )}
 
-          {/* Top Bar - pinned to top */}
-          <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between p-3 sm:p-5">
-            <div className="flex items-center gap-2">
+            {/* Slim Top Strip - AD pill on left, Countdown on right */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between p-3 sm:p-4">
               <span className="rounded bg-amber-400 text-black px-2 py-0.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider shadow-md">
                 AD
               </span>
-              <span className="hidden items-center gap-1.5 rounded-full border border-white/20 bg-black/50 px-2.5 py-0.5 text-[11px] font-medium text-white/80 backdrop-blur-md sm:inline-flex">
-                <Sparkles className="size-3 text-amber-300" /> Sponsored Showcase
-              </span>
+
+              <div className="rounded-full border border-white/20 bg-black/70 px-3 py-1 text-[11px] sm:text-[12px] font-semibold tabular-nums text-white/90 backdrop-blur-md">
+                {adRemaining > 0 ? (
+                  <>Ad • <span className="font-bold text-amber-300">{formatTime(adRemaining)}</span></>
+                ) : (
+                  "Starting presentation..."
+                )}
+              </div>
             </div>
 
-            <div className="rounded-full border border-white/20 bg-black/60 px-3 py-1 text-[11px] sm:text-[12px] font-semibold tabular-nums text-white/90 backdrop-blur-md">
-              {adRemaining > 0 ? (
-                <>Your movie starts in <span className="font-bold text-amber-300">{adRemaining}s</span></>
-              ) : (
-                "Starting presentation..."
-              )}
-            </div>
-          </div>
-
-          {/* Bottom Bar - Title on Left, Skip on Right (ZERO OVERLAP) */}
-          <div className="absolute inset-x-0 bottom-3 sm:bottom-4 z-20 flex items-end justify-between gap-3 px-3 sm:px-6">
-            <div className="min-w-0 max-w-[62%] sm:max-w-[70%]">
-              <span className="block text-[10px] sm:text-xs font-bold uppercase tracking-wider text-amber-300 truncate">
-                Sponsored Presentation
-              </span>
-              <h2 className="mt-0.5 truncate text-sm sm:text-lg md:text-xl font-black uppercase tracking-tight text-white drop-shadow-md">
-                {adTitle}
-              </h2>
-              <p className="hidden sm:block mt-0.5 truncate text-xs text-white/75">
-                {adTagline}
-              </p>
-            </div>
-
-            <div className="shrink-0">
-              {adCanSkip ? (
-                <button
-                  type="button"
-                  onClick={handleSkipAd}
-                  className="button-skip-ready"
-                  style={{
-                    backgroundColor: "#f59e0b",
-                    color: "#000000",
-                    fontWeight: 900,
-                  }}
-                  data-testid="button-skip-ad"
-                >
-                  <span style={{ color: "#000000", fontWeight: 900 }}>Skip Ad</span>
-                  <ChevronRight size={18} strokeWidth={3.5} style={{ color: "#000000" }} />
-                </button>
-              ) : (
-                <div
-                  className="button-skip-countdown"
-                  style={{
-                    backgroundColor: "rgba(14, 10, 24, 0.95)",
-                    color: "#ffffff",
-                    borderColor: "rgba(255, 255, 255, 0.35)",
-                  }}
-                  data-testid="button-skip-countdown"
-                >
-                  <Clock size={15} className="text-amber-400 shrink-0" style={{ color: "#fbbf24" }} />
-                  <span style={{ color: "#ffffff", fontWeight: 700 }}>Skip in</span>
-                  <span
-                    className="rounded-md px-1.5 py-0.5 text-xs font-black tabular-nums"
-                    style={{
-                      backgroundColor: "rgba(245, 158, 11, 0.25)",
-                      color: "#fde047",
-                      border: "1px solid rgba(245, 158, 11, 0.5)",
+            {/* Slim Bottom Controls - Mute on left (video ad only), Skip on right */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 sm:bottom-4 z-20 flex items-center justify-between gap-3 px-3 sm:px-5">
+              <div className="pointer-events-auto">
+                {vastMediaUrl ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAdIsMuted((prev) => {
+                        if (adVideoRef.current) adVideoRef.current.muted = !prev;
+                        return !prev;
+                      });
                     }}
+                    className="flex items-center gap-1.5 rounded-full bg-black/75 border border-white/20 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-black/90 transition shadow-lg"
                   >
-                    {Math.max(0, adRemaining - 3)}s
-                  </span>
-                </div>
-              )}
+                    {adIsMuted ? <VolumeX size={14} className="text-amber-400" /> : <Volume2 size={14} className="text-white" />}
+                    <span>{adIsMuted ? "Unmute Ad" : "Mute"}</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="pointer-events-auto shrink-0">
+                {adCanSkip ? (
+                  <button
+                    type="button"
+                    onClick={handleSkipAd}
+                    className="button-skip-ready"
+                    style={{
+                      backgroundColor: "#f59e0b",
+                      color: "#000000",
+                      fontWeight: 900,
+                    }}
+                    data-testid="button-skip-ad"
+                  >
+                    <span style={{ color: "#000000", fontWeight: 900 }}>Skip Ad</span>
+                    <ChevronRight size={18} strokeWidth={3.5} style={{ color: "#000000" }} />
+                  </button>
+                ) : (
+                  <div
+                    className="button-skip-countdown"
+                    style={{
+                      backgroundColor: "rgba(14, 10, 24, 0.95)",
+                      color: "#ffffff",
+                      borderColor: "rgba(255, 255, 255, 0.35)",
+                    }}
+                    data-testid="button-skip-countdown"
+                  >
+                    <Clock size={15} className="text-amber-400 shrink-0" style={{ color: "#fbbf24" }} />
+                    <span style={{ color: "#ffffff", fontWeight: 700 }}>Skip in</span>
+                    <span
+                      className="rounded-md px-1.5 py-0.5 text-xs font-black tabular-nums"
+                      style={{
+                        backgroundColor: "rgba(245, 158, 11, 0.25)",
+                        color: "#fde047",
+                        border: "1px solid rgba(245, 158, 11, 0.5)",
+                      }}
+                    >
+                      {Math.max(1, adSkipOffsetSec - adElapsedSec)}s
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Running Progress Strip */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/10 z-20">
+              <div
+                className="h-full bg-gradient-to-r from-purple-500 to-amber-400 transition-all duration-1000 ease-linear"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (adElapsedSec / Math.max(1, adDurationSec)) * 100))}%`,
+                }}
+              />
             </div>
           </div>
-
-          {/* Bottom Running Progress Strip */}
-          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/10 z-20">
-            <div
-              className="h-full bg-gradient-to-r from-purple-500 to-amber-400 transition-all duration-1000 ease-linear"
-              style={{ width: `${Math.max(0, Math.min(100, ((5 - adRemaining) / 5) * 100))}%` }}
-            />
-          </div>
-        </div>
-      ) : null}
+        ) : null}
 
       {/* -------------------- MAIN VIDEO ELEMENT (NO POSTER INSIDE PLAYER) -------------------- */}
       <video
@@ -1094,7 +1167,7 @@ export function TubiPlayer({
               {/* QR Code (desktop/tablet only) */}
               <div className="hidden md:flex flex-col items-center shrink-0 rounded-xl bg-white p-1.5 text-center shadow-lg">
                 <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=76x76&data=${encodeURIComponent(vastClickThrough || "https://familyflix.demuregram.com")}`}
+                  src={`https://api.qrserver.com/v1/create-qr-code/?size=76x76&data=${encodeURIComponent(vastClickThrough || "https://familyflix.demuregram.org")}`}
                   alt="Sponsor QR Code"
                   className="size-16 rounded-md"
                 />
@@ -1640,6 +1713,48 @@ export function TubiPlayer({
           </div>
         </div>
       </div>
+      </div>
+
+      {/* Dedicated Non-Overlapping Sponsor Presentation Bar (outside video canvas) */}
+      {showingAd ? (
+        <div
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0d1015] px-4 py-3 shadow-lg"
+          data-testid="sponsor-presentation-bar"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                <Sparkles className="size-3 text-amber-300" />
+                Sponsored Presentation
+              </span>
+              {adSponsorName ? (
+                <span className="text-[11px] font-semibold text-zinc-400 truncate">
+                  {adSponsorName}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2 min-w-0">
+              <h3 className="truncate text-sm font-bold text-zinc-100">
+                {displaySponsorTitle}
+              </h3>
+              <p className="truncate text-xs text-zinc-400">
+                {displaySponsorTagline}
+              </p>
+            </div>
+          </div>
+
+          <a
+            href={sponsorHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black px-3.5 py-2 text-xs font-extrabold transition shadow-sm"
+            data-testid="link-visit-sponsor"
+          >
+            <span>Visit Sponsor</span>
+            <ExternalLink size={13} strokeWidth={2.5} />
+          </a>
+        </div>
+      ) : null}
     </div>
   );
 }

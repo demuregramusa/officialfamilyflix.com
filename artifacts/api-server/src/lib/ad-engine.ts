@@ -141,7 +141,7 @@ export async function getAdDecision(params: AdDecisionParams): Promise<AdPod | n
     const selectedAds: AdItem[] = [];
     const usedAdvertisers = new Set<string>();
     let podDuration = 0;
-    const maxPodDuration = placement === "pause" ? 0 : 45;
+    const maxPodDuration = placement === "pause" ? 0 : 120;
 
     for (const campaign of eligibleCampaigns) {
       if (selectedAds.length >= 2) break;
@@ -155,7 +155,7 @@ export async function getAdDecision(params: AdDecisionParams): Promise<AdPod | n
         .limit(3);
 
       const creative = creatives[0];
-      const duration = creative?.durationSeconds || (placement === "pause" ? 0 : 15);
+      const duration = Math.min(120, creative?.durationSeconds || (placement === "pause" ? 0 : 60));
 
       if (podDuration + duration > maxPodDuration && selectedAds.length > 0) continue;
 
@@ -171,9 +171,9 @@ export async function getAdDecision(params: AdDecisionParams): Promise<AdPod | n
         vastTagUrl: creative?.vastTagUrl || campaign.vastTagUrl || null,
         durationSeconds: duration,
         isSkippable: creative ? creative.isSkippable : true,
-        skipOffsetSeconds: creative ? creative.skipOffsetSeconds : 5,
+        skipOffsetSeconds: creative ? creative.skipOffsetSeconds : 10,
         clickThroughUrl: creative?.clickThroughUrl || null,
-        qrCodeUrl: creative?.qrCodeUrl || `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(creative?.clickThroughUrl || "https://familyflix.demuregram.com")}`,
+        qrCodeUrl: creative?.qrCodeUrl || `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(creative?.clickThroughUrl || "https://familyflix.demuregram.org")}`,
         callToActionText: creative?.callToActionText || "Visit Sponsor",
         sponsorBadgeText: creative?.sponsorBadgeText || `${campaign.advertiserName} — Official Sponsor`,
         companionBannerUrl: creative?.companionBannerUrl || null,
@@ -226,7 +226,7 @@ function getDefaultAdPod(
   return {
     podId: `pod-default-${Date.now()}`,
     placement,
-    totalDurationSeconds: placement === "pause" ? 0 : 15,
+    totalDurationSeconds: placement === "pause" ? 0 : 60,
     maxAds: 1,
     ads: [
       {
@@ -238,11 +238,11 @@ function getDefaultAdPod(
         creativeType: "vast_tag",
         mediaUrl: null,
         vastTagUrl: defaultVast,
-        durationSeconds: placement === "pause" ? 0 : 15,
+        durationSeconds: placement === "pause" ? 0 : 60,
         isSkippable: true,
-        skipOffsetSeconds: 5,
-        clickThroughUrl: "https://familyflix.demuregram.com",
-        qrCodeUrl: "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=https%3A%2F%2Ffamilyflix.demuregram.com",
+        skipOffsetSeconds: 10,
+        clickThroughUrl: "https://familyflix.demuregram.org",
+        qrCodeUrl: "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=https%3A%2F%2Ffamilyflix.demuregram.org",
         callToActionText: "Visit Sponsor",
         sponsorBadgeText: "FamilyFlix Free Streaming Sponsor",
         companionBannerUrl: null,
