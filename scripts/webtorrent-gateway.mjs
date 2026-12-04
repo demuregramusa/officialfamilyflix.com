@@ -4,7 +4,7 @@
  *
  * Run this on ANY unfirewalled VPS / Railway / Fly.io / Docker host where
  * outbound BitTorrent TCP & UDP ports are open, then set:
- *   WEBTORRENT_GATEWAY_URL=https://familyflix-origin.demuregram.org
+ *   WEBTORRENT_GATEWAY_URL=https://gateway.familyflix.demuregram.org
  * in cPanel (`~/apps/familyflix/.env`) or Admin -> Settings.
  *
  * Endpoints:
@@ -137,6 +137,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
           resolve(readyTorrent);
         },
       );
+      torrent.setMaxListeners?.(50);
       torrent.once("error", (err) => {
         if (settled) return;
         settled = true;
@@ -166,7 +167,7 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify({
         ok: true,
         service: "familyflix-webtorrent-gateway",
-        domain: "familyflix-origin.demuregram.org",
+        domain: process.env.GATEWAY_DOMAIN || req.headers.host || "gateway.familyflix.demuregram.org",
         activeTorrents: client.torrents.length,
         totalPeers: client.torrents.reduce((s, t) => s + (t.numPeers || 0), 0),
         downloadSpeedBytesPerSec: Math.round(client.downloadSpeed || 0),

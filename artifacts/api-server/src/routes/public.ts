@@ -114,8 +114,22 @@ async function serveTorrentMedia(
         Readable.fromWeb(upstream.body as any).pipe(response);
         return;
       }
+
+      if (upstream.status === 503 || upstream.status === 404) {
+        const ct = upstream.headers.get("content-type") || "";
+        let upstreamError = `No media bytes arrived from gateway ${gatewayBase} in time.`;
+        if (ct.includes("application/json")) {
+          const body = await upstream.json().catch(() => null) as { error?: string } | null;
+          if (body?.error) upstreamError = body.error;
+        }
+        response.status(upstream.status).json({
+          error: upstreamError,
+          gatewayUrl: gatewayBase,
+        });
+        return;
+      }
     } catch (err) {
-      request.log?.warn({ err, slug }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
+      request.log?.warn({ err, slug, gatewayBase }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
     }
   }
 
@@ -326,6 +340,32 @@ router.get("/v1/titles", async (request, response) => {
   response.json(titles);
 });
 
+async function warmTorrentSource(
+  torrent: NonNullable<Awaited<ReturnType<typeof getPublicCatalogRowBySlug>>>["torrent"],
+  slug: string,
+): Promise<void> {
+  if (!torrent) return;
+  const gatewayBase = await resolveWebTorrentGatewayUrl();
+  if (gatewayBase && torrent.infoHash) {
+    try {
+      const url = new URL(`${gatewayBase}/stream`);
+      url.searchParams.set("hash", torrent.infoHash);
+      url.searchParams.set("slug", slug);
+      if (torrent.sourceUrl) url.searchParams.set("src", torrent.sourceUrl);
+      const headers: Record<string, string> = {};
+      const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
+      if (gwToken) headers["x-gateway-token"] = gwToken;
+      await fetch(url.toString(), {
+        method: "HEAD",
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {}
+    return;
+  }
+  await openApprovedTorrentMedia(torrent).catch(() => {});
+}
+
 router.get("/v1/titles/:slug", async (request, response) => {
   const parsed = GetPublicTitleParams.safeParse(request.params);
   if (!parsed.success) {
@@ -338,7 +378,7 @@ router.get("/v1/titles/:slug", async (request, response) => {
     return;
   }
   if (row.torrent) {
-    openApprovedTorrentMedia(row.torrent).catch(() => {});
+    warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
   }
   response.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   response.json(toPublicTitleDetail(row));
@@ -362,7 +402,7 @@ router.get("/playback/:slug", async (request, response) => {
   }
   const torrentStreamPath = `/api/playback/${encodeURIComponent(parsed.data.slug)}/media`;
   if (row.torrent && playback.url === torrentStreamPath) {
-    openApprovedTorrentMedia(row.torrent).catch(() => {});
+    warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
     response.json(playback);
     return;
   }
@@ -618,7 +658,8 @@ router.get("/site-config", async (_request, response) => {
   const copyrightContact = contactName && contactEmail && contactAddress
     ? { name: contactName, email: contactEmail, address: contactAddress }
     : null;
-  response.json({ name, tagline, copyrightContactReady: Boolean(copyrightContact), copyrightContact });
+  const webtorrentGatewayUrl = await resolveWebTorrentGatewayUrl();
+  response.json({ name, tagline, copyrightContactReady: Boolean(copyrightContact), copyrightContact, webtorrentGatewayUrl });
 });
 
 router.get("/ai/tts", async (request, response) => {

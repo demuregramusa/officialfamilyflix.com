@@ -115,6 +115,8 @@ export function TubiPlayer({
   const [hasFiredImpression, setHasFiredImpression] = useState(false);
   const [adIsMuted, setAdIsMuted] = useState(true);
   const adVideoRef = useRef<HTMLVideoElement>(null);
+  const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>("https://gateway.familyflix.demuregram.org");
+  const [streamErrorDetail, setStreamErrorDetail] = useState<string | null>(null);
 
   useEffect(() => {
     if (showingAd && adVideoRef.current) {
@@ -142,6 +144,14 @@ export function TubiPlayer({
         if (data.watermarkText) setWatermarkBrand(data.watermarkText);
         if (typeof data.watermarkEnabled === "boolean") setWatermarkEnabled(data.watermarkEnabled);
         if (data.vastAdTagUrl) setVastTagUrl((prev) => prev || data.vastAdTagUrl);
+      })
+      .catch(() => {});
+    fetch("/api/site-config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg?.webtorrentGatewayUrl) {
+          setGatewayOriginUrl(String(cfg.webtorrentGatewayUrl));
+        }
       })
       .catch(() => {});
   }, []);
@@ -473,6 +483,12 @@ export function TubiPlayer({
       clearTimeout(waitingTimeoutRef.current);
       waitingTimeoutRef.current = null;
     }
+    setHasError(false);
+    setStreamErrorDetail(null);
+    if (video.error) {
+      setIsBuffering(true);
+      video.load();
+    }
     video.play().then(() => {
       setIsPlaying(true);
       setIsBuffering(false);
@@ -795,9 +811,11 @@ export function TubiPlayer({
     };
     let retryCount = 0;
     const onError = () => {
+      if (showingAdRef.current) return;
       if (retryCount < 3) {
         retryCount += 1;
         setTimeout(() => {
+          if (showingAdRef.current) return;
           if (videoRef.current) {
             videoRef.current.load();
             videoRef.current.play().catch(() => {});
@@ -807,6 +825,16 @@ export function TubiPlayer({
       }
       setHasError(true);
       setIsBuffering(false);
+      if (playback?.url?.startsWith("/api/")) {
+        fetch(playback.url, { headers: { Range: "bytes=0-1023" } })
+          .then(async (res) => {
+            if (res.ok || res.status === 206) return;
+            const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
+            if (data?.gatewayUrl) setGatewayOriginUrl(data.gatewayUrl);
+            if (data?.error) setStreamErrorDetail(data.error);
+          })
+          .catch(() => {});
+      }
     };
     const onEndedInternal = () => {
       if (showingAdRef.current) return;
@@ -833,7 +861,7 @@ export function TubiPlayer({
       video.removeEventListener("error", onError);
       video.removeEventListener("ended", onEndedInternal);
     };
-  }, [onTimeUpdate, onEnded, initialTime, performInitialSeek]);
+  }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url]);
 
   // Prevent infinite "Loading presentation..." hangs if no stream bytes arrive within 12s
   useEffect(() => {
@@ -843,10 +871,20 @@ export function TubiPlayer({
       if (video && video.readyState < 3 && video.buffered.length === 0) {
         setHasError(true);
         setIsBuffering(false);
+        if (playback?.url?.startsWith("/api/")) {
+          fetch(playback.url, { headers: { Range: "bytes=0-1023" } })
+            .then(async (res) => {
+              if (res.ok || res.status === 206) return;
+              const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
+              if (data?.gatewayUrl) setGatewayOriginUrl(data.gatewayUrl);
+              if (data?.error) setStreamErrorDetail(data.error);
+            })
+            .catch(() => {});
+        }
       }
     }, 12_000);
     return () => clearTimeout(stallTimer);
-  }, [isBuffering, showingAd, hasError]);
+  }, [isBuffering, showingAd, hasError, playback?.url]);
 
   // Tubi Keyboard Shortcuts: Space/K (Play), Left/Right/J/L (Seek 10s), Up/Down (Volume), M (Mute), F (Fullscreen), C (Captions)
   useEffect(() => {
@@ -1308,7 +1346,19 @@ export function TubiPlayer({
             Stream Unavailable or Timed Out
           </p>
           <p className="max-w-md text-xs leading-relaxed text-white/65">
-            No media bytes arrived from the stream gateway in time. Verify your <span className="font-mono text-white/85">https://familyflix-origin.demuregram.org</span> gateway or outbound P2P connectivity, then retry.
+            {streamErrorDetail ? (
+              <>
+                {streamErrorDetail}{" "}
+                <span className="block mt-1.5 text-white/50">
+                  Active gateway: <span className="font-mono text-white/85">{gatewayOriginUrl}</span>
+                </span>
+              </>
+            ) : (
+              <>
+                No media bytes arrived from the stream gateway in time. Verify your{" "}
+                <span className="font-mono text-white/85">{gatewayOriginUrl}</span> gateway or outbound P2P connectivity, then retry.
+              </>
+            )}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
@@ -1317,6 +1367,7 @@ export function TubiPlayer({
                 const video = videoRef.current;
                 if (video) {
                   setHasError(false);
+                  setStreamErrorDetail(null);
                   setIsBuffering(true);
                   video.load();
                   video.play().catch(() => {});
