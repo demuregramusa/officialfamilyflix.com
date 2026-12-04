@@ -254,8 +254,9 @@ function Footer() {
         <a href="https://demuregram.org" target="_blank" rel="noopener noreferrer">DemureGram</a>
         <a href="https://chat.demuregram.org" target="_blank" rel="noopener noreferrer">ChatDPI AI</a>
         <a href="https://platform.demuregram.org" target="_blank" rel="noopener noreferrer">Platform &amp; Sync</a>
-        <a href="https://brinn.demuregram.com" target="_blank" rel="noopener noreferrer">BRiNn Mobile</a>
-        <a href="https://cashout.demuregram.com" target="_blank" rel="noopener noreferrer">CashOut Lock &amp; Reserve</a>
+        <a href="https://brinn.demuregram.org" target="_blank" rel="noopener noreferrer">BRiNn Mobile</a>
+        <a href="https://cashout.demuregram.org" target="_blank" rel="noopener noreferrer">CashOut Lock &amp; Reserve</a>
+        <a href="https://speed.demuregram.org" target="_blank" rel="noopener noreferrer">Demure Speed</a>
       </div>
       <div><strong>Information</strong><Link href="/about" data-testid="link-footer-about">About</Link><Link href="/terms" data-testid="link-footer-terms">Terms</Link><Link href="/privacy" data-testid="link-footer-privacy">Privacy</Link><Link href="/dmca" data-testid="link-footer-dmca">DMCA Policy</Link><Link href="/copyright/report" data-testid="link-footer-copyright">Copyright</Link></div>
     </nav>
@@ -1943,6 +1944,52 @@ function AdminDeveloperPage() {
     </Shell>
   );
 }
+function AdminModerationPage() {
+  return (
+    <Shell admin>
+      <div>
+        <ModeratorPortal />
+      </div>
+    </Shell>
+  );
+}
+function AdminAdsPage() {
+  return (
+    <Shell admin>
+      <div>
+        <Heading
+          eyebrow="Studio / Monetization & Ads"
+          title="AVOD Ad-Break Manager"
+          description="Configure automated pre-roll, mid-roll, and post-roll commercial insertion cue points."
+        />
+        <AdBreakManager />
+      </div>
+    </Shell>
+  );
+}
+function AdminAiConciergeRoute() {
+  return (
+    <Shell admin>
+      <div>
+        <AdminAiConciergePage />
+      </div>
+    </Shell>
+  );
+}
+function AdminUsersPage() {
+  return (
+    <Shell admin>
+      <div>
+        <Heading
+          eyebrow="Studio / Users & Access"
+          title="User & Access Management"
+          description="Search accounts, assign Admin/Moderator roles, suspend access, and reset credentials."
+        />
+        <UserManager />
+      </div>
+    </Shell>
+  );
+}
 function AppRoutes() {
   return <Switch>
     <Route path="/" component={()=> <Catalog home/>}/>
@@ -1973,15 +2020,15 @@ function AppRoutes() {
     <Route path="/repeat-infringer-policy" component={()=> <PublicInfo page="repeat-infringer-policy"/>}/>
     <Route path="/privacy" component={()=> <PublicInfo page="privacy"/>}/>
     <Route path="/dmca" component={()=> <PublicInfo page="dmca"/>}/>
-    <Route path="/account" component={AccountSettingsPage}/>
-    <Route path="/profile" component={AccountSettingsPage}/>
-    <Route path="/settings" component={AccountSettingsPage}/>
+    <Route path="/account" component={()=> <Shell><AccountSettingsPage/></Shell>}/>
+    <Route path="/profile" component={()=> <Shell><AccountSettingsPage/></Shell>}/>
+    <Route path="/settings" component={()=> <Shell><AccountSettingsPage/></Shell>}/>
     <Route path="/admin" component={()=> <AdminGate><AdminOverview/></AdminGate>}/>
-    <Route path="/admin/moderation" component={()=> <AdminGate><ModeratorPortal/></AdminGate>}/>
-    <Route path="/admin/ads" component={()=> <AdminGate adminOnly><AdBreakManager/></AdminGate>}/>
+    <Route path="/admin/moderation" component={()=> <AdminGate><AdminModerationPage/></AdminGate>}/>
+    <Route path="/admin/ads" component={()=> <AdminGate adminOnly><AdminAdsPage/></AdminGate>}/>
     <Route path="/admin/monetization" component={()=> <AdminGate adminOnly><AdminMonetizationPage/></AdminGate>}/>
-    <Route path="/admin/ai-concierge" component={()=> <AdminGate adminOnly><AdminAiConciergePage/></AdminGate>}/>
-    <Route path="/admin/users" component={()=> <AdminGate adminOnly><UserManager/></AdminGate>}/>
+    <Route path="/admin/ai-concierge" component={()=> <AdminGate adminOnly><AdminAiConciergeRoute/></AdminGate>}/>
+    <Route path="/admin/users" component={()=> <AdminGate adminOnly><AdminUsersPage/></AdminGate>}/>
     <Route path="/admin/library" component={()=> <AdminGate><AdminLibrary/></AdminGate>}/>
     <Route path="/admin/developer" component={()=> <AdminGate adminOnly><AdminDeveloperPage/></AdminGate>}/>
     <Route path="/admin/library/new" component={()=> <AdminGate adminOnly><AdminTitleCreate/></AdminGate>}/>

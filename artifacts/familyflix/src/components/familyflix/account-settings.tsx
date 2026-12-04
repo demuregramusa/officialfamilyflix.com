@@ -152,13 +152,40 @@ export function AccountSettingsPage() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 md:px-8">
       {/* Page Header */}
-      <div className="mb-8">
-        <h1 className="text-2xl font-black tracking-tight text-white sm:text-3xl">
-          Account Settings
-        </h1>
-        <p className="mt-1 text-sm text-white/50">
-          Manage your viewer profiles, sign-in credentials, viewing preferences, and privacy controls.
-        </p>
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <Link
+            href="/"
+            className="mb-3 inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-white/80 transition hover:border-white/25 hover:text-white"
+          >
+            <span>← Back to FamilyFlix</span>
+          </Link>
+          <h1 className="text-2xl font-black tracking-tight text-white sm:text-3xl">
+            Account Settings
+          </h1>
+          <p className="mt-1 text-sm text-white/50">
+            Manage your viewer profiles, sign-in credentials, viewing preferences, and privacy controls.
+          </p>
+        </div>
+        {(user?.role === "admin" || user?.role === "moderator") && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={user?.role === "admin" ? "/admin" : "/admin/moderation"}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-3.5 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/20"
+            >
+              <Shield className="size-3.5" />
+              <span>Admin Studio</span>
+            </Link>
+            {user?.role === "admin" && (
+              <Link
+                href="/admin/settings"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3.5 py-2 text-xs font-bold text-white/85 transition hover:bg-white/10"
+              >
+                <span>Site Settings</span>
+              </Link>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Account Info Pill */}

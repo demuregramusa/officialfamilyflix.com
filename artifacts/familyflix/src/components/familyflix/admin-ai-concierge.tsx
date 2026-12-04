@@ -44,7 +44,7 @@ export function AdminAiConciergePage() {
   };
 
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div>
           <div className="flex items-center gap-2 text-purple-400 text-xs font-black uppercase tracking-widest">

@@ -271,8 +271,20 @@ export function StudioAdminShell({ children }: { children: ReactNode }) {
             >
               <Menu size={18} />
             </button>
+            {path !== "/admin" ? (
+              <Link
+                href="/admin"
+                data-testid="link-admin-back-overview"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#161922] px-2.5 text-xs font-semibold text-slate-200 transition hover:border-[#00D2FF]/50 hover:text-white"
+              >
+                <ArrowLeft size={13} className="text-[#00D2FF]" aria-hidden />
+                <span className="hidden sm:inline">Back to Admin</span>
+              </Link>
+            ) : null}
             <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
-              <span className="hidden font-medium text-slate-500 sm:inline">Studio</span>
+              <Link href="/admin" className="hidden font-medium text-slate-400 transition hover:text-white sm:inline">
+                Admin Studio
+              </Link>
               <ChevronRight size={14} className="hidden shrink-0 text-slate-600 sm:inline" aria-hidden />
               <span className="hidden truncate font-medium text-slate-400 md:inline">
                 {activeContext.group}
@@ -350,6 +362,38 @@ export function StudioAdminShell({ children }: { children: ReactNode }) {
 
         {/* Studio Workspace Content */}
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          {(() => {
+            const currentGroup = visibleGroups.find((g) =>
+              g.items.some((item) => isRouteActive(path, item.href)),
+            );
+            if (!currentGroup || currentGroup.items.length <= 1) return null;
+            return (
+              <div
+                aria-label={`${currentGroup.title} navigation`}
+                className="mb-6 flex flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#12151D] p-1.5"
+              >
+                {currentGroup.items.map((item) => {
+                  const active = isRouteActive(path, item.href);
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      className={cn(
+                        "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition",
+                        active
+                          ? "bg-gradient-to-r from-[#FF3B5C]/25 to-[#00D2FF]/20 text-white ring-1 ring-white/15"
+                          : "text-slate-400 hover:bg-white/[0.05] hover:text-white",
+                      )}
+                    >
+                      <Icon size={13} className={active ? "text-[#00D2FF]" : "text-slate-500"} />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          })()}
           {children}
         </main>
       </div>
