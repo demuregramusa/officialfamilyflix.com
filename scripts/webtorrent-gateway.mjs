@@ -1,0 +1,263 @@
+#!/usr/bin/env node
+/**
+ * Standalone FamilyFlix WebTorrent Media Gateway (Option B)
+ *
+ * Run this on ANY unfirewalled VPS / Railway / Fly.io / Docker host where
+ * outbound BitTorrent TCP & UDP ports are open, then set:
+ *   WEBTORRENT_GATEWAY_URL=https://familyflix-origin.demuregram.com
+ * in cPanel (`~/apps/familyflix/.env`) or Admin -> Settings.
+ *
+ * Endpoints:
+ *   GET  /health
+ *   GET  /stream?hash=<40-hex-infoHash>&src=<optional-torrent-url>&slug=<slug>
+ *   HEAD /stream?hash=<40-hex-infoHash>&src=<optional-torrent-url>&slug=<slug>
+ */
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { mkdir } from "node:fs/promises";
+import WebTorrent from "webtorrent";
+
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || "0.0.0.0";
+const GATEWAY_TOKEN = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim() || "";
+const CACHE_DIR = process.env.TORRENT_CACHE_DIR || path.join(os.tmpdir(), "familyflix-gateway-torrents");
+
+const TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.demonii.com:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://tracker.dler.org:6969/announce",
+  "udp://exodus.desync.com:6969/announce",
+  "udp://explodie.org:6969/announce",
+  "udp://p4p.arenabg.com:1337/announce",
+  "wss://tracker.openwebtorrent.com",
+  "wss://tracker.btorrent.xyz",
+  "wss://tracker.webtorrent.dev",
+];
+
+const client = new WebTorrent({
+  maxConns: 200,
+  dht: true,
+  lsd: true,
+  natPmp: true,
+  natUpnp: true,
+});
+
+client.on("error", (err) => {
+  console.error("[gateway] WebTorrent client error:", err?.message || err);
+});
+
+const pendingTorrents = new Map();
+
+function isValidHash(v) {
+  return typeof v === "string" && /^[a-f0-9]{40}$/i.test(v);
+}
+
+function parseRange(header, size) {
+  if (!header) return { start: 0, end: size - 1, partial: false };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start, end;
+  if (!m[1]) {
+    const suffix = Number(m[2]);
+    if (!Number.isSafeInteger(suffix) || suffix < 1) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] ? Number(m[2]) : size - 1;
+  }
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= size || end < start) {
+    return null;
+  }
+  return { start, end: Math.min(end, size - 1), partial: true };
+}
+
+function pickMp4File(torrent) {
+  return (
+    torrent.files
+      .filter((f) => f.length > 0 && /\.mp4$/i.test(f.name))
+      .sort((a, b) => b.length - a.length)[0] || null
+  );
+}
+
+async function getOrAddTorrent(infoHash, sourceUrl) {
+  const hashLower = infoHash.toLowerCase();
+  const existing = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
+  if (existing && existing.files.length > 0) return existing;
+  if (pendingTorrents.has(hashLower)) return pendingTorrents.get(hashLower);
+
+  const p = (async () => {
+    await mkdir(CACHE_DIR, { recursive: true });
+    const cachedFile = path.join(CACHE_DIR, `${infoHash.toUpperCase()}.torrent`);
+    let torrentBuf = null;
+    try {
+      if (fs.existsSync(cachedFile)) {
+        torrentBuf = fs.readFileSync(cachedFile);
+      }
+    } catch {}
+
+    if (!torrentBuf && sourceUrl && /^https?:\/\//i.test(sourceUrl)) {
+      try {
+        const res = await fetch(sourceUrl, {
+          signal: AbortSignal.timeout(4000),
+          headers: { "User-Agent": "Mozilla/5.0", Referer: "https://yts.pw/" },
+        });
+        if (res.ok) {
+          const ab = await res.arrayBuffer();
+          if (ab.byteLength > 100) {
+            torrentBuf = Buffer.from(ab);
+            fs.writeFileSync(cachedFile, torrentBuf);
+          }
+        }
+      } catch {}
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("Timed out waiting for torrent metadata."));
+        }
+      }, 20_000);
+
+      const trackerQuery = TRACKERS.map((tr) => `&tr=${encodeURIComponent(tr)}`).join("");
+      const target = torrentBuf || `magnet:?xt=urn:btih:${hashLower}${trackerQuery}`;
+      const torrent = client.add(
+        target,
+        { path: CACHE_DIR, deselect: true, strategy: "sequential", announce: TRACKERS },
+        (readyTorrent) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(readyTorrent);
+        },
+      );
+      torrent.once("error", (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+      if (torrent.files.length > 0 && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(torrent);
+      }
+    });
+  })().finally(() => {
+    pendingTorrents.delete(hashLower);
+  });
+
+  pendingTorrents.set(hashLower, p);
+  return p;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+  if (url.pathname === "/health" || url.pathname === "/api/health") {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: "familyflix-webtorrent-gateway",
+        activeTorrents: client.torrents.length,
+        totalPeers: client.torrents.reduce((s, t) => s + (t.numPeers || 0), 0),
+        downloadSpeedBytesPerSec: Math.round(client.downloadSpeed || 0),
+      }),
+    );
+    return;
+  }
+
+  if (GATEWAY_TOKEN && req.headers["x-gateway-token"] !== GATEWAY_TOKEN) {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Unauthorized gateway token." }));
+    return;
+  }
+
+  if (url.pathname === "/stream" || /^\/api\/playback\/[^/]+(?:\/episodes\/[^/]+)?\/media$/.test(url.pathname)) {
+    const hash = url.searchParams.get("hash") || "";
+    const src = url.searchParams.get("src") || "";
+    const slug = url.searchParams.get("slug") || "video";
+
+    if (!isValidHash(hash)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Valid 40-char hex infoHash (?hash=...) is required." }));
+      return;
+    }
+
+    try {
+      const torrent = await getOrAddTorrent(hash, src);
+      const file = pickMp4File(torrent);
+      if (!file) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "No MP4 video file found inside torrent." }));
+        return;
+      }
+
+      const range = parseRange(req.headers.range, file.length);
+      if (!range) {
+        res.writeHead(416, { "Content-Range": `bytes */${file.length}` });
+        res.end();
+        return;
+      }
+
+      // Prioritize initial and tail moov pieces
+      const pieceLen = torrent.pieceLength || 1048576;
+      const offset = file.offset || 0;
+      const startP = Math.max(0, Math.floor((offset + range.start) / pieceLen));
+      const endP = Math.min((torrent.pieces?.length || 1) - 1, startP + 5);
+      try {
+        torrent.select(startP, endP, 10);
+        torrent.critical?.(startP, endP);
+      } catch {}
+
+      const contentLength = range.end - range.start + 1;
+      const headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": "video/mp4",
+        "Content-Length": String(contentLength),
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": `inline; filename="familyflix-${slug}.mp4"`,
+      };
+      if (range.partial) {
+        headers["Content-Range"] = `bytes ${range.start}-${range.end}/${file.length}`;
+      }
+
+      res.writeHead(range.partial ? 206 : 200, headers);
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+
+      const stream = file.createReadStream({ start: range.start, end: range.end });
+      stream.once("error", (err) => {
+        if (!res.headersSent) res.writeHead(503);
+        res.destroy(err);
+      });
+      req.once("aborted", () => stream.destroy());
+      res.once("close", () => {
+        if (!res.writableEnded) stream.destroy();
+      });
+      stream.pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: err?.message || "Torrent stream failed." }));
+      }
+    }
+    return;
+  }
+
+  res.writeHead(404, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ error: "Not found" }));
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[gateway] FamilyFlix WebTorrent Media Gateway listening on http://${HOST}:${PORT}`);
+});

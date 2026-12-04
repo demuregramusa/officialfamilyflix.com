@@ -1896,9 +1896,39 @@ function RepeatInfringers() {
 }
 function AdminSettingsPage() {
   const qc=useQueryClient();const q=useGetAdminSettings();const save=useUpdateAdminSettings();const [message,setMessage]=useState("");
+  const [gatewayUrl,setGatewayUrl]=useState("");
+  const [gwInitialized,setGwInitialized]=useState(false);
+  const [gwStatus,setGwStatus]=useState<{tone:"success"|"error";text:string}|null>(null);
+  const [gwBusy,setGwBusy]=useState(false);
+
+  useEffect(()=>{
+    const val = (q.data as unknown as { webtorrentGatewayUrl?: string } | undefined)?.webtorrentGatewayUrl;
+    if(!gwInitialized && typeof val === "string"){
+      setGatewayUrl(val);
+      setGwInitialized(true);
+    }
+  },[q.data,gwInitialized]);
+
   function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();const f=new FormData(e.currentTarget);save.mutate({data:{name:String(f.get("name")),tagline:String(f.get("tagline"))}},{onSuccess:()=>{qc.invalidateQueries({queryKey:getGetAdminSettingsQueryKey()});qc.invalidateQueries({queryKey:getGetSiteConfigQueryKey()});setMessage("Site configuration saved.");},onError:e=>setMessage(errorText(e))});}
-  return <Shell admin><div><Heading eyebrow="Studio / configuration" title="Site settings" description="Configure public site text and whether copyright contact details are actually ready to display. No contact details are created here." />
-    {q.isLoading?<div className="skeleton" style={{height:220}}/>:q.isError?<ErrorBox message={errorText(q.error)} retry={()=>q.refetch()}/>:<form className="panel" onSubmit={submit}><div className="field-grid"><div className="field"><label>Site name</label><input name="name" defaultValue={q.data?.name||"FamilyFlix"} maxLength={120} required data-testid="input-site-name"/></div><div className="field"><label>Tagline</label><input name="tagline" defaultValue={q.data?.tagline||""} maxLength={240} data-testid="input-site-tagline"/></div></div><div className="notice" style={{marginTop:16}}><Info size={16}/><span>Copyright contact status: <strong>{q.data?.copyrightContactReady?"Configured in the public site settings":"Not configured"}</strong>. This page does not set or invent legal contact details.</span></div>{message&&<p className="form-message success" data-testid="status-settings">{message}</p>}<div className="form-actions"><button className="button" disabled={save.isPending} data-testid="button-save-settings">{save.isPending?"Saving…":"Save settings"}</button></div></form>}
+
+  async function saveGateway(e:FormEvent){e.preventDefault();setGwBusy(true);setGwStatus(null);try{const res=await fetch("/api/admin/gateway",{method:"PUT",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({webtorrentGatewayUrl:gatewayUrl})});const data=await res.json();if(!res.ok) throw new Error(data.error||"Failed to save gateway URL.");qc.invalidateQueries({queryKey:getGetAdminSettingsQueryKey()});setGwStatus({tone:"success",text:gatewayUrl.trim()?"WebTorrent Media Gateway URL saved.":"WebTorrent Media Gateway URL cleared."});}catch(err){setGwStatus({tone:"error",text:err instanceof Error?err.message:"Save failed."});}finally{setGwBusy(false);}}
+
+  async function testGateway(){setGwBusy(true);setGwStatus(null);try{const res=await fetch("/api/admin/gateway/test",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"include",body:JSON.stringify({webtorrentGatewayUrl:gatewayUrl})});const data=await res.json();if(!res.ok||!data.ok) throw new Error(data.error||"Gateway test failed.");setGwStatus({tone:"success",text:`Connected! Gateway online (${JSON.stringify(data.health)}).`});}catch(err){setGwStatus({tone:"error",text:err instanceof Error?err.message:"Gateway test failed."});}finally{setGwBusy(false);}}
+
+  const envOverridden = Boolean((q.data as unknown as { webtorrentGatewayFromEnv?: boolean } | undefined)?.webtorrentGatewayFromEnv);
+
+  return <Shell admin><div><Heading eyebrow="Studio / configuration" title="Site settings" description="Configure public site text, WebTorrent Media Gateway origin, and compliance status." />
+    {q.isLoading?<div className="skeleton" style={{height:220}}/>:q.isError?<ErrorBox message={errorText(q.error)} retry={()=>q.refetch()}/>:<>
+      <form className="panel" onSubmit={submit}><div className="field-grid"><div className="field"><label>Site name</label><input name="name" defaultValue={q.data?.name||"FamilyFlix"} maxLength={120} required data-testid="input-site-name"/></div><div className="field"><label>Tagline</label><input name="tagline" defaultValue={q.data?.tagline||""} maxLength={240} data-testid="input-site-tagline"/></div></div><div className="notice" style={{marginTop:16}}><Info size={16}/><span>Copyright contact status: <strong>{q.data?.copyrightContactReady?"Configured in the public site settings":"Not configured"}</strong>. This page does not set or invent legal contact details.</span></div>{message&&<p className="form-message success" data-testid="status-settings">{message}</p>}<div className="form-actions"><button className="button" disabled={save.isPending} data-testid="button-save-settings">{save.isPending?"Saving…":"Save settings"}</button></div></form>
+      <form className="panel" style={{marginTop:18}} onSubmit={saveGateway}>
+        <h2>WebTorrent Media Gateway (Option B)</h2>
+        <p className="helper" style={{marginBottom:14}}>Point FamilyFlix to an unfirewalled VPS/container running <code>scripts/webtorrent-gateway.mjs</code> so all 23,272 torrent-backed movies and TV episodes stream over HTTPS without cPanel P2P firewall blocks.</p>
+        <div className="field"><label>Gateway Origin URL (HTTPS)</label><input type="url" value={gatewayUrl} onChange={e=>setGatewayUrl(e.target.value)} placeholder="https://familyflix-origin.demuregram.com" disabled={envOverridden} data-testid="input-gateway-url"/></div>
+        {envOverridden&&<p className="helper" style={{marginTop:8}}>Controlled by <code>WEBTORRENT_GATEWAY_URL</code> environment variable.</p>}
+        {gwStatus&&<p className={`form-message ${gwStatus.tone}`} data-testid="status-gateway">{gwStatus.text}</p>}
+        <div className="form-actions"><button type="button" className="button-secondary" disabled={gwBusy||!gatewayUrl.trim()} onClick={testGateway}>Test connection</button>{!envOverridden&&<button className="button" disabled={gwBusy}>{gwBusy?"Working…":"Save gateway"}</button>}</div>
+      </form>
+    </>}
   </div></Shell>;
 }
 function StaffPage() {

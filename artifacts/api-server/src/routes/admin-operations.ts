@@ -813,6 +813,10 @@ function settingsValue(value: Record<string, unknown> | null | undefined) {
     name: typeof value?.name === "string" ? value.name : "FamilyFlix",
     tagline: typeof value?.tagline === "string" ? value.tagline : "Rights-reviewed films and series within DemureGram.",
     copyrightContactReady,
+    webtorrentGatewayUrl:
+      process.env.WEBTORRENT_GATEWAY_URL?.trim() ||
+      (typeof value?.webtorrentGatewayUrl === "string" ? value.webtorrentGatewayUrl : ""),
+    webtorrentGatewayFromEnv: Boolean(process.env.WEBTORRENT_GATEWAY_URL?.trim()),
   };
 }
 
@@ -828,7 +832,10 @@ router.put("/admin/settings", requireCapability("settings.manage"), async (reque
     return;
   }
   const session = response.locals.session;
+  const [existing] = await db.select().from(siteSettings).where(eq(siteSettings.id, "default")).limit(1);
+  const current = (existing?.value as Record<string, unknown>) || {};
   const value = {
+    ...current,
     name: parsed.data.name.trim(),
     tagline: parsed.data.tagline.trim(),
   };
@@ -843,6 +850,63 @@ router.put("/admin/settings", requireCapability("settings.manage"), async (reque
   });
   await logAudit(session, "site.settings.update", "site_settings", "default", { fields: ["name", "tagline"] });
   response.json(settingsValue(value));
+});
+
+router.put("/admin/gateway", requireCapability("settings.manage"), async (request, response) => {
+  const rawUrl = typeof request.body?.webtorrentGatewayUrl === "string" ? request.body.webtorrentGatewayUrl.trim().replace(/\/+$/, "") : "";
+  if (rawUrl) {
+    const err = validatePublicHttpUrl(rawUrl);
+    if (err) {
+      response.status(400).json({ error: err });
+      return;
+    }
+  }
+  const session = response.locals.session;
+  const [existing] = await db.select().from(siteSettings).where(eq(siteSettings.id, "default")).limit(1);
+  const current = (existing?.value as Record<string, unknown>) || {};
+  const value = {
+    name: typeof current.name === "string" ? current.name : "FamilyFlix",
+    tagline: typeof current.tagline === "string" ? current.tagline : "Free Movies & TV by DemureGram",
+    ...current,
+    webtorrentGatewayUrl: rawUrl,
+  };
+  await db.insert(siteSettings).values({
+    id: "default",
+    value,
+    updatedBy: session.user.id,
+    updatedAt: new Date(),
+  }).onConflictDoUpdate({
+    target: siteSettings.id,
+    set: { value, updatedBy: session.user.id, updatedAt: new Date() },
+  });
+  await logAudit(session, "site.gateway.update", "site_settings", "default", { hasUrl: Boolean(rawUrl) });
+  response.json(settingsValue(value));
+});
+
+router.post("/admin/gateway/test", requireCapability("settings.manage"), async (request, response) => {
+  const rawUrl = typeof request.body?.webtorrentGatewayUrl === "string" ? request.body.webtorrentGatewayUrl.trim().replace(/\/+$/, "") : "";
+  if (!rawUrl) {
+    response.status(400).json({ ok: false, error: "Enter an HTTPS WebTorrent Gateway URL first." });
+    return;
+  }
+  const urlErr = validatePublicHttpUrl(rawUrl);
+  if (urlErr) {
+    response.status(400).json({ ok: false, error: urlErr });
+    return;
+  }
+  try {
+    const res = await fetch(`${rawUrl}/health`, { signal: AbortSignal.timeout(6000) });
+    const text = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    try { parsed = JSON.parse(text); } catch {}
+    if (!res.ok) {
+      response.status(502).json({ ok: false, status: res.status, error: `Gateway /health returned HTTP ${res.status}.` });
+      return;
+    }
+    response.json({ ok: true, status: res.status, health: parsed || text.slice(0, 200) });
+  } catch (err) {
+    response.status(502).json({ ok: false, error: err instanceof Error ? err.message : "Failed connecting to gateway." });
+  }
 });
 
 router.get("/admin/monetization", requireCapability("settings.view"), async (_request, response) => {

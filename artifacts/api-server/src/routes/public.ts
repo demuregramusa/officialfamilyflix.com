@@ -34,6 +34,18 @@ setTorrentClientErrorHandler((error) => {
 
 const router = Router();
 
+async function resolveWebTorrentGatewayUrl(): Promise<string | null> {
+  const envUrl = process.env.WEBTORRENT_GATEWAY_URL?.trim().replace(/\/+$/, "");
+  if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
+  try {
+    const [row] = await db.select().from(siteSettings).where(eq(siteSettings.id, "default")).limit(1);
+    const val = row?.value as Record<string, unknown> | undefined;
+    const dbUrl = typeof val?.webtorrentGatewayUrl === "string" ? val.webtorrentGatewayUrl.trim().replace(/\/+$/, "") : "";
+    if (dbUrl && /^https?:\/\//i.test(dbUrl)) return dbUrl;
+  } catch {}
+  return null;
+}
+
 async function serveTorrentMedia(
   request: import("express").Request,
   response: import("express").Response,
@@ -41,38 +53,6 @@ async function serveTorrentMedia(
   headOnly = false,
   episodeId?: string,
 ): Promise<void> {
-  const gatewayBase = process.env.WEBTORRENT_GATEWAY_URL?.trim().replace(/\/+$/, "");
-  if (gatewayBase && /^https?:\/\//i.test(gatewayBase)) {
-    try {
-      const upstreamUrl = `${gatewayBase}${request.originalUrl}`;
-      const upstreamHeaders: Record<string, string> = {};
-      const rangeHeader = request.header("range");
-      if (rangeHeader) upstreamHeaders.range = rangeHeader;
-      const upstream = await fetch(upstreamUrl, {
-        method: headOnly || request.method === "HEAD" ? "HEAD" : "GET",
-        headers: upstreamHeaders,
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (upstream.ok || upstream.status === 206) {
-        response.status(upstream.status);
-        for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
-          const val = upstream.headers.get(h);
-          if (val) response.setHeader(h, val);
-        }
-        response.setHeader("Cache-Control", "private, no-store");
-        if (headOnly || request.method === "HEAD" || !upstream.body) {
-          response.end();
-          return;
-        }
-        const { Readable } = await import("node:stream");
-        Readable.fromWeb(upstream.body as any).pipe(response);
-        return;
-      }
-    } catch (err) {
-      request.log?.warn({ err, slug }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
-    }
-  }
-
   const row = await getPublicCatalogRowBySlug(slug);
   const expectedUrl = episodeId
     ? `/api/playback/${encodeURIComponent(slug)}/episodes/${encodeURIComponent(episodeId)}/media`
@@ -99,6 +79,44 @@ async function serveTorrentMedia(
   ) {
     response.status(403).json({ error: "This torrent source is not currently active." });
     return;
+  }
+
+  const gatewayBase = await resolveWebTorrentGatewayUrl();
+  if (gatewayBase && source.infoHash) {
+    try {
+      const upstreamUrl = new URL(`${gatewayBase}/stream`);
+      upstreamUrl.searchParams.set("hash", source.infoHash);
+      upstreamUrl.searchParams.set("slug", row.movie.slug);
+      if (source.sourceUrl) upstreamUrl.searchParams.set("src", source.sourceUrl);
+      const upstreamHeaders: Record<string, string> = {};
+      const rangeHeader = request.header("range");
+      if (rangeHeader) upstreamHeaders.range = rangeHeader;
+      const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
+      if (gwToken) upstreamHeaders["x-gateway-token"] = gwToken;
+
+      const upstream = await fetch(upstreamUrl.toString(), {
+        method: headOnly || request.method === "HEAD" ? "HEAD" : "GET",
+        headers: upstreamHeaders,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (upstream.ok || upstream.status === 206) {
+        response.status(upstream.status);
+        for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
+          const val = upstream.headers.get(h);
+          if (val) response.setHeader(h, val);
+        }
+        response.setHeader("Cache-Control", "private, no-store");
+        if (headOnly || request.method === "HEAD" || !upstream.body) {
+          response.end();
+          return;
+        }
+        const { Readable } = await import("node:stream");
+        Readable.fromWeb(upstream.body as any).pipe(response);
+        return;
+      }
+    } catch (err) {
+      request.log?.warn({ err, slug }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
+    }
   }
 
   let media;
