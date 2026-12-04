@@ -1,4 +1,4 @@
-const CACHE_NAME = "familyflix-pwa-v1";
+const CACHE_NAME = "familyflix-pwa-v2";
 const CORE_ASSETS = [
   "/",
   "/site.webmanifest",
@@ -27,13 +27,15 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
+  if (request.headers.has("range")) return;
+
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/watch/")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match("/") || new Response("Offline", { status: 503 })),
+      fetch(request).catch(async () => (await caches.match("/")) || new Response("Offline", { status: 503 })),
     );
     return;
   }
@@ -48,7 +50,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || new Response("", { status: 504 }));
       return cached || network;
     }),
   );

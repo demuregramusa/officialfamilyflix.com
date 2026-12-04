@@ -812,7 +812,7 @@ export function TubiPlayer({
     let retryCount = 0;
     const onError = () => {
       if (showingAdRef.current) return;
-      if (retryCount < 3) {
+      if (retryCount < 1) {
         retryCount += 1;
         setTimeout(() => {
           if (showingAdRef.current) return;
@@ -882,7 +882,7 @@ export function TubiPlayer({
             .catch(() => {});
         }
       }
-    }, 12_000);
+    }, 16_000);
     return () => clearTimeout(stallTimer);
   }, [isBuffering, showingAd, hasError, playback?.url]);
 

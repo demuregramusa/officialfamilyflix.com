@@ -245,8 +245,8 @@ const server = http.createServer(async (req, res) => {
           settled = true;
           cleanup();
           stream.destroy();
-          reject(new Error(`No BitTorrent peer data received within 6000ms (peers=${torrent.numPeers}).`));
-        }, 6000);
+          reject(new Error(`No BitTorrent peer data received within 12000ms (peers=${torrent.numPeers}).`));
+        }, 12_000);
         const onData = (chunk) => {
           if (settled) return;
           settled = true;
