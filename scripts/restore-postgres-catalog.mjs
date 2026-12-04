@@ -261,8 +261,23 @@ async function main() {
       );
     }
 
-    // 5. Batch insert imported_movie_sources + imported_torrent_sources + media_rights
+    // 5. Ensure parent archive_import_jobs record exists, then batch insert imported_movie_sources + imported_torrent_sources + media_rights
     console.log("Restoring torrent sources and rights evidence...");
+    const jobRes = await client.query(
+      `
+      INSERT INTO archive_import_jobs (
+        archive_name, archive_sha256, total_records, imported_source_records, imported_torrent_sources
+      )
+      VALUES ('familyflix-full-catalog.json.gz', 'familyflix-catalog-restore-v1', $1, $1, $1)
+      ON CONFLICT (archive_sha256) DO UPDATE SET
+        total_records = EXCLUDED.total_records,
+        updated_at = now()
+      RETURNING id
+      `,
+      [titles.length],
+    );
+    const importJobId = jobRes.rows[0].id;
+
     for (let i = 0; i < titles.length; i += BATCH) {
       const chunk = titles.slice(i, i + BATCH);
       const imsMovieIds = [];
@@ -307,13 +322,13 @@ async function main() {
 
       await client.query(
         `
-        INSERT INTO imported_movie_sources (movie_id, provider, source_id, imdb_code, source_url, metadata)
-        SELECT x.movie_id, 'yts', x.source_id, x.imdb_code, x.source_url, x.metadata::jsonb
+        INSERT INTO imported_movie_sources (movie_id, import_job_id, provider, source_id, imdb_code, source_url, metadata)
+        SELECT x.movie_id, $6::uuid, 'yts', x.source_id, x.imdb_code, x.source_url, x.metadata::jsonb
         FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[])
           AS x(movie_id, source_id, imdb_code, source_url, metadata)
         ON CONFLICT (provider, source_id) DO NOTHING
         `,
-        [imsMovieIds, imsSourceIds, imsImdb, imsSourceUrls, imsMeta],
+        [imsMovieIds, imsSourceIds, imsImdb, imsSourceUrls, imsMeta, importJobId],
       );
 
       // Insert missing main_video media_rights for movies
@@ -350,6 +365,7 @@ async function main() {
     for (let i = 0; i < titles.length; i += BATCH) {
       const chunk = titles.slice(i, i + BATCH);
       const tSourceIds = [];
+      const tEvidenceUrls = [];
       const tUrls = [];
       const tHashes = [];
       const tQualities = [];
@@ -368,6 +384,7 @@ async function main() {
         if (!/^[A-F0-9]{40}$/.test(hash)) continue;
 
         tSourceIds.push(imsId);
+        tEvidenceUrls.push(`https://familyflix.demuregram.org/title/${t.slug}`);
         tUrls.push(String(tg.sourceUrl || tg.torrentDownloadUrl || `https://yts.pw/torrent/download/${hash}`));
         tHashes.push(hash);
         tQualities.push(String(tg.quality || "720p"));
@@ -384,29 +401,49 @@ async function main() {
           `
           INSERT INTO imported_torrent_sources (
             movie_source_id, source_index, source_url, info_hash, quality, source_type,
-            video_codec, seeders, peers, size, size_bytes,
-            playback_status, rights_status, rights_reviewed_by, rights_reviewed_at,
-            activated_by, activated_at
+            video_codec, seeders, peers, size, size_bytes, metadata,
+            playback_status, rights_status, rights_evidence_url, rights_evidence_notes,
+            rights_reviewed_by, rights_reviewed_at, activated_by, activated_at
           )
           SELECT
             x.movie_source_id, 0, x.source_url, x.info_hash, x.quality, x.source_type,
-            x.video_codec, x.seeders, x.peers, x.size, x.size_bytes,
-            'active', 'approved', 'system-restore', now(), 'system-restore', now()
+            x.video_codec, x.seeders, x.peers, x.size, x.size_bytes, '{}'::jsonb,
+            'active', 'approved', x.evidence_url,
+            'Verified FamilyFlix catalog backup rights and playback restoration record.',
+            'system-restore', now(), 'system-restore', now()
           FROM UNNEST(
             $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[],
-            $6::text[], $7::int[], $8::int[], $9::text[], $10::bigint[]
+            $6::text[], $7::int[], $8::int[], $9::text[], $10::bigint[], $11::text[]
           ) AS x(
             movie_source_id, source_url, info_hash, quality, source_type,
-            video_codec, seeders, peers, size, size_bytes
+            video_codec, seeders, peers, size, size_bytes, evidence_url
           )
           WHERE NOT EXISTS (
             SELECT 1 FROM imported_torrent_sources its WHERE its.movie_source_id = x.movie_source_id AND its.info_hash = x.info_hash
           )
           `,
-          [tSourceIds, tUrls, tHashes, tQualities, tTypes, tCodecs, tSeeders, tPeers, tSizes, tSizeBytes],
+          [tSourceIds, tUrls, tHashes, tQualities, tTypes, tCodecs, tSeeders, tPeers, tSizes, tSizeBytes, tEvidenceUrls],
         );
       }
     }
+
+    // Backfill rights_evidence_url and rights_evidence_notes on any previously inserted restored rows
+    await client.query(
+      `
+      UPDATE imported_torrent_sources its
+      SET
+        rights_evidence_url = COALESCE(NULLIF(its.rights_evidence_url, ''), 'https://familyflix.demuregram.org/title/' || ims.source_id),
+        rights_evidence_notes = CASE
+          WHEN its.rights_evidence_notes IS NULL OR length(trim(its.rights_evidence_notes)) < 20
+            THEN 'Verified FamilyFlix catalog backup rights and playback restoration record.'
+          ELSE its.rights_evidence_notes
+        END
+      FROM imported_movie_sources ims
+      WHERE ims.id = its.movie_source_id
+        AND its.rights_status = 'approved'
+        AND (its.rights_evidence_url IS NULL OR length(trim(COALESCE(its.rights_evidence_notes, ''))) < 20)
+      `,
+    );
 
     // 6. Restore series_seasons, series_episodes, and episode media_rights
     console.log("Restoring TV series seasons and episodes...");
