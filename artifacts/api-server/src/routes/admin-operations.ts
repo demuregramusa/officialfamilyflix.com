@@ -36,7 +36,7 @@ import { auth } from "../auth";
 import { requireCapability } from "../lib/auth-middleware";
 import { logAudit } from "../lib/audit";
 import { getMonetizationConfig, saveMonetizationConfig } from "../lib/monetization";
-import { isEvidenceComplete, isRightCurrent } from "../lib/rights";
+import { isEvidenceComplete, isRightCurrent, validatePublicHttpUrl } from "../lib/rights";
 import {
   buildCopyrightNotice,
   canRetryNotice,

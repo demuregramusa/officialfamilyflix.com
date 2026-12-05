@@ -16,6 +16,10 @@ import {
 
 const router = Router();
 
+function routeParam(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
 function sendError(res: import("express").Response, error: unknown, status = 400) {
   const message =
     error instanceof Error ? error.message : "The production import operation could not be completed.";
@@ -48,7 +52,7 @@ router.get(
   requireCapability("library.import"),
   async (req, res) => {
     try {
-      const loaded = await getProductionImportJob(req.params.jobId);
+      const loaded = await getProductionImportJob(routeParam(req.params.jobId));
       if (!loaded) {
         res.status(404).json({ error: "Production import job not found." });
         return;
@@ -65,7 +69,7 @@ router.get(
   requireCapability("library.import"),
   async (req, res) => {
     try {
-      const loaded = await getProductionImportJob(req.params.jobId);
+      const loaded = await getProductionImportJob(routeParam(req.params.jobId));
       if (!loaded) {
         res.status(404).json({ error: "Production import job not found." });
         return;
@@ -128,7 +132,7 @@ router.post(
   requireCapability("library.import"),
   async (req, res) => {
     try {
-      const job = await executeDryRunJob(req.params.jobId, res.locals.session);
+      const job = await executeDryRunJob(routeParam(req.params.jobId), res.locals.session);
       res.json(job);
     } catch (error) {
       sendError(res, error, 400);
@@ -142,7 +146,7 @@ router.post(
   async (req, res) => {
     try {
       const body = (req.body ?? {}) as { confirmedByAdmin?: boolean };
-      const job = await executeProductionImportJob(req.params.jobId, res.locals.session, {
+      const job = await executeProductionImportJob(routeParam(req.params.jobId), res.locals.session, {
         retryFailedOnly: false,
         confirmedByAdmin: Boolean(body.confirmedByAdmin),
       });
@@ -159,7 +163,7 @@ router.post(
   async (req, res) => {
     try {
       const body = (req.body ?? {}) as { confirmedByAdmin?: boolean };
-      const job = await executeProductionImportJob(req.params.jobId, res.locals.session, {
+      const job = await executeProductionImportJob(routeParam(req.params.jobId), res.locals.session, {
         retryFailedOnly: true,
         confirmedByAdmin: Boolean(body.confirmedByAdmin),
       });
@@ -186,7 +190,7 @@ router.post(
         return;
       }
       const job = await reviewProductionJobRights(
-        req.params.jobId,
+        routeParam(req.params.jobId),
         {
           decision: body.decision,
           note: body.note ?? "",
@@ -212,7 +216,7 @@ router.post(
         confirmedByAdmin?: boolean;
       };
       const job = await publishAndVerifyProductionJob(
-        req.params.jobId,
+        routeParam(req.params.jobId),
         {
           titleIds: body.titleIds,
           confirmedByAdmin: Boolean(body.confirmedByAdmin),
@@ -234,7 +238,7 @@ router.post(
       const [movie] = await db
         .select()
         .from(movies)
-        .where(eq(movies.id, req.params.id))
+        .where(eq(movies.id, routeParam(req.params.id)))
         .limit(1);
       if (!movie) {
         res.status(404).json({ error: "Title not found." });
