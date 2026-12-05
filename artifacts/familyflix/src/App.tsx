@@ -1147,6 +1147,8 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
                 posterUrl: playback.posterUrl || detail?.backdropUrl || detail?.posterUrl,
                 subtitles: playback.subtitles,
               }}
+              titleSlug={slug}
+              episodeId={episodeId}
               titleName={currentTitleName}
               promotedTitle={promotedAdTitle}
               episodeLabel={episodeName}
@@ -1154,9 +1156,6 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
               onTimeUpdate={handleProgressUpdate}
               onEnded={beginNextPlayback}
             />
-            <p className="mt-2.5 text-center text-[11px] text-white/40">
-              Your title starts after a short ad break. Ads keep FamilyFlix 100% free.
-            </p>
           </div>
         ) : (
           <ErrorBox message="Media playback is temporarily unavailable. Please try again later." />

@@ -54,12 +54,15 @@ router.get("/v1/ads/decision", async (req, res) => {
 router.get("/v1/ads/cue-points/:slug", async (req, res) => {
   const { slug } = req.params;
   const episodeId = req.query.episodeId as string | undefined;
-  const cuePoints = await getCuePointsForTitle(slug, episodeId);
+  const rawDur = req.query.durationSeconds ? Number(req.query.durationSeconds) : undefined;
+  const durationSeconds = Number.isFinite(rawDur) && (rawDur ?? 0) > 0 ? rawDur : undefined;
+  const cuePoints = await getCuePointsForTitle(slug, episodeId, durationSeconds);
 
-  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Cache-Control", durationSeconds ? "no-cache, no-store, must-revalidate" : "public, max-age=120");
   res.json({
     status: "ok",
     slug,
+    episodeId: episodeId || null,
     totalCuePoints: cuePoints.length,
     cuePoints,
   });

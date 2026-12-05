@@ -37,7 +37,7 @@ freewheel.tv, 10294, DIRECT, a1b2c3d4e5f6
 
 export const DEFAULT_MONETIZATION: MonetizationConfig = {
   vastAdTagUrl: "https://crookedagreement.com/d.mwFNzOdIGPN/vhZyGAUT/UeCmO9YubZkU/lJkPPdTmcx2/NTTcEMwnNpjJURtjNCzjYF1_MmT/A/2hOAQv",
-  vastAdTiming: "pre-roll",
+  vastAdTiming: "all",
   vastAdFormat: "vast_4_0",
   adsTxtContent: DEFAULT_ADS_TXT,
   googleVerificationMeta: "1dfb67786257b52ff8a2d3408fc53d3161faad0c",

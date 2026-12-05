@@ -41,8 +41,35 @@ interface PromotedAdTitle {
   slug?: string;
 }
 
+interface AdDecisionItem {
+  id?: string;
+  vastTagUrl?: string | null;
+  mediaUrl?: string | null;
+  clickThroughUrl?: string | null;
+  advertiserName?: string | null;
+  title?: string | null;
+  tagline?: string | null;
+  sponsorBadgeText?: string | null;
+  durationSeconds?: number | null;
+  skipOffsetSeconds?: number | null;
+  trackingUrls?: {
+    start?: string;
+    complete?: string;
+    skip?: string;
+  };
+}
+
+interface CuePoint {
+  timestampSeconds: number;
+  formattedTime?: string;
+  cueType?: string;
+  label: string;
+}
+
 interface TubiPlayerProps {
   playback: PlaybackData;
+  titleSlug?: string;
+  episodeId?: string;
   titleName: string;
   promotedTitle?: PromotedAdTitle | null;
   episodeLabel?: string;
@@ -64,6 +91,8 @@ function formatTime(seconds: number): string {
 
 export function TubiPlayer({
   playback,
+  titleSlug,
+  episodeId,
   titleName,
   promotedTitle,
   episodeLabel,
@@ -80,16 +109,37 @@ export function TubiPlayer({
     openSubscriptionModal,
   } = useSubscription();
 
-  // Pre-roll & mid-roll ad state - skip completely if VIP / Ad-Free subscriber (60-120s spots, 10s skip)
+  const effectiveSlug = useMemo(() => {
+    if (titleSlug && titleSlug.trim()) return titleSlug.trim();
+    if (promotedTitle?.slug) return promotedTitle.slug;
+    const match = playback.url.match(/^\/api\/playback\/([^/]+)/);
+    if (match?.[1]) return decodeURIComponent(match[1]);
+    return "sample-title";
+  }, [titleSlug, promotedTitle?.slug, playback.url]);
+
+  // Pre-roll & mid-roll ad state - skip completely if VIP / Ad-Free subscriber
   const [showingAd, setShowingAd] = useState(!hasAdFree);
   const showingAdRef = useRef(showingAd);
   useEffect(() => {
     showingAdRef.current = showingAd;
   }, [showingAd]);
 
-  const [adDurationSec, setAdDurationSec] = useState(60);
+  const [adBreakKind, setAdBreakKind] = useState<"preroll" | "midroll">("preroll");
+  const [vastAdTiming, setVastAdTiming] = useState<"pre-roll" | "mid-roll" | "all">("all");
+  const vastAdTimingRef = useRef(vastAdTiming);
+  useEffect(() => {
+    vastAdTimingRef.current = vastAdTiming;
+  }, [vastAdTiming]);
+
+  const [adPodQueue, setAdPodQueue] = useState<AdDecisionItem[]>([]);
+  const [adPodIndex, setAdPodIndex] = useState(0);
+  const [activeBreakInfo, setActiveBreakInfo] = useState<{ index: number; total: number; label: string; resumeAt: number } | null>(null);
+  const adSessionIdRef = useRef(`ff-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const activeAdRequestRef = useRef(0);
+
+  const [adDurationSec, setAdDurationSec] = useState(30);
   const [adElapsedSec, setAdElapsedSec] = useState(0);
-  const [adSkipOffsetSec, setAdSkipOffsetSec] = useState(10);
+  const [adSkipOffsetSec, setAdSkipOffsetSec] = useState(8);
   const adRemaining = Math.max(0, adDurationSec - adElapsedSec);
   const [adCanSkip, setAdCanSkip] = useState(false);
   const [quality, setQuality] = useState("1080p Full HD (Uncapped)");
@@ -112,10 +162,11 @@ export function TubiPlayer({
   const [adSponsorName, setAdSponsorName] = useState<string | null>(null);
   const [adSponsorTitle, setAdSponsorTitle] = useState<string | null>(null);
   const [adSponsorTagline, setAdSponsorTagline] = useState<string | null>(null);
+  const [activeTrackingUrls, setActiveTrackingUrls] = useState<AdDecisionItem["trackingUrls"]>();
   const [hasFiredImpression, setHasFiredImpression] = useState(false);
   const [adIsMuted, setAdIsMuted] = useState(true);
   const adVideoRef = useRef<HTMLVideoElement>(null);
-  const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>("https://gateway.familyflix.demuregram.org");
+  const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>("https://209-74-86-49.sslip.io");
   const [streamErrorDetail, setStreamErrorDetail] = useState<string | null>(null);
 
   useEffect(() => {
@@ -128,13 +179,106 @@ export function TubiPlayer({
         }
       });
     }
-  }, [showingAd, vastMediaUrl]);
+  }, [showingAd, vastMediaUrl, adPodIndex]);
 
   // Mid-roll commercial break cue points (Tubi AVOD)
-  const [cuePoints, setCuePoints] = useState<Array<{ timestampSeconds: number; label: string }>>([]);
+  const [cuePoints, setCuePoints] = useState<CuePoint[]>([]);
+  const cuePointsRef = useRef<CuePoint[]>([]);
+  cuePointsRef.current = cuePoints;
+  const hasAdFreeRef = useRef(hasAdFree);
+  hasAdFreeRef.current = hasAdFree;
+  const isScrubbingRef = useRef(false);
   const [approachingCue, setApproachingCue] = useState<number | null>(null);
   const [cueCountdown, setCueCountdown] = useState<number>(0);
   const triggeredCuesRef = useRef<Set<number>>(new Set());
+  const midrollResumeTimeRef = useRef<number | null>(null);
+  const lastTimeRef = useRef<number>(0);
+  const cueRefreshedForDurationRef = useRef<string>("");
+
+  const applyAdItem = useCallback((ad: AdDecisionItem | null | undefined, placement: "preroll" | "midroll") => {
+    setVastTagUrl(ad?.vastTagUrl || null);
+    setVastMediaUrl(ad?.mediaUrl || null);
+    setVastClickThrough(ad?.clickThroughUrl || null);
+    setAdSponsorName(ad?.advertiserName || "FamilyFlix Ad Network");
+    setAdSponsorTitle(
+      ad?.title || (placement === "midroll" ? "Commercial Break · FamilyFlix Free Streaming" : "FamilyFlix Free Streaming Sponsor")
+    );
+    setAdSponsorTagline(ad?.tagline || ad?.sponsorBadgeText || "Ads keep FamilyFlix 100% free.");
+    setActiveTrackingUrls(ad?.trackingUrls);
+    setVastImpressions([]);
+    setAdElapsedSec(0);
+    setAdCanSkip(false);
+    setHasFiredImpression(false);
+    const dur = ad?.durationSeconds ? Math.min(120, Math.max(10, Math.round(Number(ad.durationSeconds)))) : 30;
+    const skip = ad?.skipOffsetSeconds ? Math.min(20, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))) : 8;
+    setAdDurationSec(dur);
+    setAdSkipOffsetSec(Math.min(skip, Math.max(5, dur - 2)));
+    if (ad?.trackingUrls?.start) {
+      fetch(ad.trackingUrls.start, { keepalive: true }).catch(() => {});
+    }
+  }, []);
+
+  const requestAdBreak = useCallback(
+    (placement: "preroll" | "midroll", breakTime?: number, breakMeta?: { index: number; total: number; label: string }) => {
+      const requestId = ++activeAdRequestRef.current;
+      setAdBreakKind(placement);
+      setAdPodQueue([]);
+      setAdPodIndex(0);
+      setActiveBreakInfo(
+        placement === "midroll" && breakMeta
+          ? { ...breakMeta, resumeAt: breakTime ?? midrollResumeTimeRef.current ?? 0 }
+          : null
+      );
+      applyAdItem(null, placement);
+      setShowingAd(true);
+
+      const params = new URLSearchParams({
+        placement,
+        titleSlug: effectiveSlug,
+        sessionId: adSessionIdRef.current,
+      });
+      if (episodeId) params.set("episodeId", episodeId);
+      if (typeof breakTime === "number" && Number.isFinite(breakTime)) {
+        params.set("currentTime", String(Math.round(breakTime)));
+      }
+
+      fetch(`/api/v1/ads/decision?${params.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (requestId !== activeAdRequestRef.current) return;
+          const ads: AdDecisionItem[] = Array.isArray(d?.data?.ads) ? d.data.ads : [];
+          if (ads.length === 0) return;
+          setAdPodQueue(ads);
+          setAdPodIndex(0);
+          applyAdItem(ads[0], placement);
+        })
+        .catch(() => {});
+    },
+    [applyAdItem, effectiveSlug, episodeId]
+  );
+
+  const fetchCuePoints = useCallback(
+    (durSec?: number) => {
+      if (hasAdFree) return;
+      const params = new URLSearchParams();
+      if (episodeId) params.set("episodeId", episodeId);
+      if (durSec && Number.isFinite(durSec) && durSec > 60) {
+        params.set("durationSeconds", String(Math.round(durSec)));
+      }
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      fetch(`/api/v1/ads/cue-points/${encodeURIComponent(effectiveSlug)}${qs}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!Array.isArray(data?.cuePoints)) return;
+          const sorted = [...data.cuePoints]
+            .filter((cp: CuePoint) => Number.isFinite(cp?.timestampSeconds) && cp.timestampSeconds >= 60)
+            .sort((a: CuePoint, b: CuePoint) => a.timestampSeconds - b.timestampSeconds);
+          setCuePoints(sorted);
+        })
+        .catch(() => {});
+    },
+    [hasAdFree, effectiveSlug, episodeId]
+  );
 
   useEffect(() => {
     fetch("/api/v1/monetization/config")
@@ -144,6 +288,12 @@ export function TubiPlayer({
         if (data.watermarkText) setWatermarkBrand(data.watermarkText);
         if (typeof data.watermarkEnabled === "boolean") setWatermarkEnabled(data.watermarkEnabled);
         if (data.vastAdTagUrl) setVastTagUrl((prev) => prev || data.vastAdTagUrl);
+        if (data.vastAdTiming === "pre-roll" || data.vastAdTiming === "mid-roll" || data.vastAdTiming === "all") {
+          setVastAdTiming(data.vastAdTiming);
+          if (data.vastAdTiming === "mid-roll" && adBreakKind === "preroll") {
+            setShowingAd(false);
+          }
+        }
       })
       .catch(() => {});
     fetch("/api/site-config")
@@ -156,50 +306,29 @@ export function TubiPlayer({
       .catch(() => {});
   }, []);
 
-  // Request pre-roll ad decision (60-120s runtime, 10s skip offset)
+  // Reset per-title ad triggers & request pre-roll + initial cue points on title change
   useEffect(() => {
-    if (hasAdFree) return;
-    let isMounted = true;
-    fetch(`/api/v1/ads/decision?placement=preroll&titleSlug=${encodeURIComponent(promotedTitle?.slug || "")}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!isMounted) return;
-        const ad = d?.data?.ads?.[0];
-        if (!ad) return;
-        if (ad.vastTagUrl) setVastTagUrl(ad.vastTagUrl);
-        if (ad.mediaUrl) setVastMediaUrl(ad.mediaUrl);
-        if (ad.clickThroughUrl) setVastClickThrough(ad.clickThroughUrl);
-        if (ad.advertiserName) setAdSponsorName(ad.advertiserName);
-        if (ad.title) setAdSponsorTitle(ad.title);
-        if (ad.tagline) setAdSponsorTagline(ad.tagline);
-        if (ad.durationSeconds) {
-          setAdDurationSec(Math.min(120, Math.max(60, Math.round(Number(ad.durationSeconds)))));
-        }
-        if (ad.skipOffsetSeconds) {
-          setAdSkipOffsetSec(Math.min(30, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      isMounted = false;
-    };
-  }, [hasAdFree, promotedTitle?.slug]);
+    triggeredCuesRef.current = new Set();
+    midrollResumeTimeRef.current = null;
+    lastTimeRef.current = 0;
+    cueRefreshedForDurationRef.current = "";
+    setApproachingCue(null);
 
-  // Fetch approved television-style commercial cue points for title
-  useEffect(() => {
-    if (hasAdFree) return;
-    const slug = promotedTitle?.slug || "sample-title";
-    fetch(`/api/v1/ads/cue-points/${encodeURIComponent(slug)}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.cuePoints) {
-          setCuePoints(data.cuePoints);
-        }
-      })
-      .catch(() => {});
-  }, [hasAdFree, promotedTitle?.slug]);
+    if (hasAdFree) {
+      setShowingAd(false);
+      setCuePoints([]);
+      return;
+    }
 
-  // Parse VAST 3.0 / 4.0 XML Feed when showing commercial
+    fetchCuePoints();
+    if (vastAdTimingRef.current !== "mid-roll") {
+      requestAdBreak("preroll");
+    } else {
+      setShowingAd(false);
+    }
+  }, [hasAdFree, effectiveSlug, episodeId, fetchCuePoints, requestAdBreak]);
+
+  // Parse VAST 3.0 / 4.0 XML Feed client-side if server-side resolver didn't yield direct mediaUrl
   useEffect(() => {
     if (!showingAd || !vastTagUrl || vastMediaUrl) return;
     const currentTagUrl = vastTagUrl;
@@ -210,15 +339,14 @@ export function TubiPlayer({
         const res = await fetch(currentTagUrl);
         if (!res.ok) return;
         const text = await res.text();
+        if (!text || !text.includes("<VAST")) return;
         const parser = new DOMParser();
         const xml = parser.parseFromString(text, "application/xml");
 
-        // Extract MediaFile (prefer mp4)
         const mediaNodes = Array.from(xml.querySelectorAll("MediaFile"));
         const mp4Node = mediaNodes.find((m) => m.getAttribute("type")?.includes("mp4")) || mediaNodes[0];
         const mediaUrl = mp4Node?.textContent?.trim() || null;
 
-        // Extract VAST Duration (HH:MM:SS)
         const durationText = xml.querySelector("Duration")?.textContent?.trim();
         let parsedDurationSec: number | null = null;
         if (durationText) {
@@ -230,11 +358,9 @@ export function TubiPlayer({
           }
         }
 
-        // Extract Impression beacons
         const impNodes = Array.from(xml.querySelectorAll("Impression"));
         const impressions = impNodes.map((n) => n.textContent?.trim()).filter(Boolean) as string[];
 
-        // Extract ClickThrough & Sponsor title
         const clickNode = xml.querySelector("ClickThrough");
         const clickThrough = clickNode?.textContent?.trim() || null;
         const xmlTitle = xml.querySelector("AdTitle")?.textContent?.trim() || null;
@@ -253,7 +379,7 @@ export function TubiPlayer({
           }
         }
       } catch {
-        // Fallback gracefully to default showcase
+        // Fallback gracefully to timed sponsor commercial slate
       }
     }
     loadVast();
@@ -346,6 +472,9 @@ export function TubiPlayer({
   const handleStartFromBeginning = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    triggeredCuesRef.current = new Set();
+    midrollResumeTimeRef.current = null;
+    lastTimeRef.current = 0;
     video.currentTime = 0;
     setCurrentTime(0);
     setShowResumeBanner(false);
@@ -357,14 +486,20 @@ export function TubiPlayer({
     (video: HTMLVideoElement, targetSeconds: number) => {
       if (hasSeekedInitialRef.current || targetSeconds <= 0) return;
       const vidDuration = video.duration || 0;
-      // If title was basically finished (within last 15s or >= 95%), start over
       if (vidDuration > 0 && (targetSeconds >= vidDuration - 15 || targetSeconds / vidDuration >= 0.95)) {
         video.currentTime = 0;
+        lastTimeRef.current = 0;
         hasSeekedInitialRef.current = true;
         return;
       }
       try {
         video.currentTime = targetSeconds;
+        lastTimeRef.current = targetSeconds;
+        cuePoints.forEach((cp) => {
+          if (cp.timestampSeconds < targetSeconds - 1) {
+            triggeredCuesRef.current.add(cp.timestampSeconds);
+          }
+        });
         hasSeekedInitialRef.current = true;
         setResumedPosition(targetSeconds);
         setShowResumeBanner(true);
@@ -374,7 +509,7 @@ export function TubiPlayer({
         }, 6000);
       } catch {}
     },
-    []
+    [cuePoints]
   );
 
   // Controls visibility management
@@ -401,7 +536,6 @@ export function TubiPlayer({
       setHoverPercent(percent);
       setHoverTime(target);
 
-      // Fast seek the secondary preview video element
       const pVideo = previewVideoRef.current;
       if (pVideo && Number.isFinite(target)) {
         pVideo.currentTime = target;
@@ -415,6 +549,7 @@ export function TubiPlayer({
     (e: React.PointerEvent) => {
       e.preventDefault();
       setShowResumeBanner(false);
+      isScrubbingRef.current = true;
       setIsScrubbing(true);
       setIsHoveringTimeline(true);
       const target = updateScrubTime(e.clientX);
@@ -423,6 +558,9 @@ export function TubiPlayer({
       } catch {}
       showControls();
       if (videoRef.current && Number.isFinite(target)) {
+        if (target < lastTimeRef.current) {
+          lastTimeRef.current = target;
+        }
         videoRef.current.currentTime = target;
         setCurrentTime(target);
       }
@@ -435,6 +573,9 @@ export function TubiPlayer({
       if (isScrubbing) {
         const target = updateScrubTime(e.clientX);
         if (videoRef.current && Number.isFinite(target)) {
+          if (target < lastTimeRef.current) {
+            lastTimeRef.current = target;
+          }
           videoRef.current.currentTime = target;
           setCurrentTime(target);
         }
@@ -448,6 +589,7 @@ export function TubiPlayer({
   const handleTimelinePointerUp = useCallback(
     (e: React.PointerEvent) => {
       if (isScrubbing) {
+        isScrubbingRef.current = false;
         setIsScrubbing(false);
         setIsHoveringTimeline(false);
         try {
@@ -455,6 +597,9 @@ export function TubiPlayer({
         } catch {}
         const target = updateScrubTime(e.clientX);
         if (videoRef.current && Number.isFinite(target)) {
+          if (target < lastTimeRef.current) {
+            lastTimeRef.current = target;
+          }
           videoRef.current.currentTime = target;
           setCurrentTime(target);
           if (onTimeUpdate) onTimeUpdate(target, duration);
@@ -464,7 +609,7 @@ export function TubiPlayer({
     [isScrubbing, updateScrubTime, onTimeUpdate, duration]
   );
 
-  // Ad elapsed timer (runs 60-120s without premature cutoff; pauses when video ad is paused)
+  // Ad elapsed timer (runs without premature cutoff; pauses when video ad is paused)
   useEffect(() => {
     if (!showingAd) return;
     const timer = setInterval(() => {
@@ -493,7 +638,6 @@ export function TubiPlayer({
       setIsPlaying(true);
       setIsBuffering(false);
     }).catch(() => {
-      // Browser blocked unmuted timer-based autoplay — fallback to muted autoplay so stream starts immediately
       video.muted = true;
       setIsMuted(true);
       video.play().then(() => {
@@ -506,14 +650,46 @@ export function TubiPlayer({
     });
   }, []);
 
+  const finishCurrentAd = useCallback(
+    (reason: "complete" | "skip") => {
+      const trackUrl = reason === "skip" ? activeTrackingUrls?.skip : activeTrackingUrls?.complete;
+      if (trackUrl) {
+        fetch(trackUrl, { keepalive: true }).catch(() => {});
+      }
+
+      const nextIndex = adPodIndex + 1;
+      if (nextIndex < adPodQueue.length) {
+        setAdPodIndex(nextIndex);
+        applyAdItem(adPodQueue[nextIndex], adBreakKind);
+        return;
+      }
+
+      setShowingAd(false);
+      setActiveBreakInfo(null);
+      if (adVideoRef.current) {
+        adVideoRef.current.pause();
+      }
+      const video = videoRef.current;
+      if (video && midrollResumeTimeRef.current !== null) {
+        const resumeAt = midrollResumeTimeRef.current;
+        if (Math.abs(video.currentTime - resumeAt) > 0.5) {
+          try {
+            video.currentTime = resumeAt;
+          } catch {}
+        }
+        lastTimeRef.current = resumeAt;
+        setCurrentTime(resumeAt);
+        midrollResumeTimeRef.current = null;
+      }
+      startMainVideoPlayback(video);
+    },
+    [activeTrackingUrls, adBreakKind, adPodIndex, adPodQueue, applyAdItem, startMainVideoPlayback]
+  );
+
   const handleSkipAd = useCallback(() => {
     if (!adCanSkip) return;
-    setShowingAd(false);
-    if (adVideoRef.current) {
-      adVideoRef.current.pause();
-    }
-    startMainVideoPlayback(videoRef.current);
-  }, [adCanSkip, startMainVideoPlayback]);
+    finishCurrentAd("skip");
+  }, [adCanSkip, finishCurrentAd]);
 
   const handleAdPlay = useCallback(() => {
     if (!hasFiredImpression && vastImpressions.length > 0) {
@@ -527,12 +703,8 @@ export function TubiPlayer({
   }, [hasFiredImpression, vastImpressions]);
 
   const handleAdEnded = useCallback(() => {
-    setShowingAd(false);
-    if (adVideoRef.current) {
-      adVideoRef.current.pause();
-    }
-    startMainVideoPlayback(videoRef.current);
-  }, [startMainVideoPlayback]);
+    finishCurrentAd("complete");
+  }, [finishCurrentAd]);
 
   useEffect(() => {
     if (!showingAd) return;
@@ -573,7 +745,11 @@ export function TubiPlayer({
     setShowResumeBanner(false);
     const video = videoRef.current;
     if (!video) return;
-    video.currentTime = Math.max(0, Math.min(video.currentTime + delta, video.duration || 0));
+    const next = Math.max(0, Math.min(video.currentTime + delta, video.duration || 0));
+    if (delta < 0) {
+      lastTimeRef.current = next;
+    }
+    video.currentTime = next;
     showControls();
   }, [showControls]);
 
@@ -620,7 +796,7 @@ export function TubiPlayer({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  // Video source loading, preloading & HLS handling
+  // Video source loading, preloading & HLS handling (never reload on showingAd toggle so mid-roll resume stays exact!)
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !playback?.url) return;
@@ -638,7 +814,7 @@ export function TubiPlayer({
         hlsInstance.attachMedia(video);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
           if (initialTime > 0) performInitialSeek(video, initialTime);
-          if (!showingAd) {
+          if (!showingAdRef.current) {
             startMainVideoPlayback(video);
           }
         });
@@ -664,10 +840,9 @@ export function TubiPlayer({
         video.preload = "auto";
         video.load();
       }
-      if (!showingAd) {
+      if (!showingAdRef.current) {
         startMainVideoPlayback(video);
       } else {
-        // Preload video stream silently in background while sponsor ad displays
         video.preload = "auto";
         video.pause();
       }
@@ -676,7 +851,7 @@ export function TubiPlayer({
     return () => {
       if (hlsInstance) hlsInstance.destroy();
     };
-  }, [playback?.url, showingAd, initialTime, performInitialSeek, startMainVideoPlayback]);
+  }, [playback?.url, initialTime, performInitialSeek, startMainVideoPlayback]);
 
   // Handle Subtitle track change on HTML5 video
   const handleSubtitleChange = useCallback((sub: string) => {
@@ -710,6 +885,7 @@ export function TubiPlayer({
 
     const onTime = () => {
       const cur = video.currentTime;
+      const prev = lastTimeRef.current;
       setCurrentTime(cur);
       if (!video.paused && cur > 0) {
         clearWaitingTimer();
@@ -724,8 +900,10 @@ export function TubiPlayer({
       }
 
       // Mid-roll commercial break detection (Tubi AVOD)
-      if (!hasAdFree && !showingAd && cuePoints.length > 0) {
-        const upcoming = cuePoints.find(
+      const activeCues = cuePointsRef.current;
+      const midrollsEnabled = vastAdTimingRef.current !== "pre-roll";
+      if (!hasAdFreeRef.current && midrollsEnabled && !showingAdRef.current && !isScrubbingRef.current && activeCues.length > 0) {
+        const upcoming = activeCues.find(
           (cp) => cp.timestampSeconds > cur && cp.timestampSeconds - cur <= 10 && !triggeredCuesRef.current.has(cp.timestampSeconds)
         );
         if (upcoming) {
@@ -735,50 +913,46 @@ export function TubiPlayer({
           setApproachingCue(null);
         }
 
-        // Trigger commercial pod at cue timestamp
-        const hit = cuePoints.find(
-          (cp) => cur >= cp.timestampSeconds && cur <= cp.timestampSeconds + 2.5 && !triggeredCuesRef.current.has(cp.timestampSeconds)
-        );
-        if (hit) {
-          triggeredCuesRef.current.add(hit.timestampSeconds);
+        // Trigger when active playback reaches or seeks forward past an untriggered cue point
+        const crossed = cur >= prev - 1
+          ? activeCues.filter(
+              (cp) =>
+                !triggeredCuesRef.current.has(cp.timestampSeconds) &&
+                cur >= cp.timestampSeconds &&
+                (cur - cp.timestampSeconds <= 15 || prev < cp.timestampSeconds)
+            )
+          : [];
+
+        if (crossed.length > 0) {
+          crossed.forEach((cp) => triggeredCuesRef.current.add(cp.timestampSeconds));
+          const hit = crossed[crossed.length - 1];
+          const hitIdx = activeCues.findIndex((c) => c.timestampSeconds === hit.timestampSeconds);
           setApproachingCue(null);
+          midrollResumeTimeRef.current = cur;
+          lastTimeRef.current = cur;
           video.pause();
           setIsPlaying(false);
-          setAdElapsedSec(0);
-          setAdDurationSec(60);
-          setAdSkipOffsetSec(10);
-          setAdCanSkip(false);
-          setHasFiredImpression(false);
-          setShowingAd(true);
-
-          // Request mid-roll ad decision from ad server (60-120s spot)
-          fetch(`/api/v1/ads/decision?placement=midroll&currentTime=${hit.timestampSeconds}&titleSlug=${encodeURIComponent(promotedTitle?.slug || "")}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d) => {
-              const ad = d?.data?.ads?.[0];
-              if (!ad) return;
-              if (ad.vastTagUrl) setVastTagUrl(ad.vastTagUrl);
-              if (ad.mediaUrl) setVastMediaUrl(ad.mediaUrl);
-              if (ad.clickThroughUrl) setVastClickThrough(ad.clickThroughUrl);
-              if (ad.advertiserName) setAdSponsorName(ad.advertiserName);
-              if (ad.title) setAdSponsorTitle(ad.title);
-              if (ad.tagline) setAdSponsorTagline(ad.tagline);
-              if (ad.durationSeconds) {
-                setAdDurationSec(Math.min(120, Math.max(60, Math.round(Number(ad.durationSeconds)))));
-              }
-              if (ad.skipOffsetSeconds) {
-                setAdSkipOffsetSec(Math.min(30, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))));
-              }
-            })
-            .catch(() => {});
+          requestAdBreak("midroll", cur, {
+            index: hitIdx >= 0 ? hitIdx + 1 : 1,
+            total: activeCues.length,
+            label: hit.label || "Commercial Break",
+          });
+          return;
         }
       }
+
+      lastTimeRef.current = cur;
     };
 
     const onLoadedMetadata = () => {
       clearWaitingTimer();
-      setDuration(video.duration || 0);
+      const vidDur = video.duration || 0;
+      setDuration(vidDur);
       setIsBuffering(false);
+      if (vidDur > 60 && cueRefreshedForDurationRef.current !== `${effectiveSlug}:${episodeId || ""}:${Math.round(vidDur)}`) {
+        cueRefreshedForDurationRef.current = `${effectiveSlug}:${episodeId || ""}:${Math.round(vidDur)}`;
+        fetchCuePoints(vidDur);
+      }
       if (initialTime > 0) {
         performInitialSeek(video, initialTime);
       }
@@ -861,7 +1035,7 @@ export function TubiPlayer({
       video.removeEventListener("error", onError);
       video.removeEventListener("ended", onEndedInternal);
     };
-  }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url]);
+  }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url, fetchCuePoints, requestAdBreak, effectiveSlug, episodeId]);
 
   // Prevent infinite "Loading presentation..." hangs if no stream bytes arrive within 12s
   useEffect(() => {
@@ -1013,11 +1187,12 @@ export function TubiPlayer({
                   onLoadedMetadata={(e) => {
                     const dur = e.currentTarget.duration;
                     if (Number.isFinite(dur) && dur > 0) {
-                      setAdDurationSec(Math.min(120, Math.max(15, Math.round(dur))));
+                      setAdDurationSec(Math.min(120, Math.max(10, Math.round(dur))));
                     }
                   }}
                   onPlay={handleAdPlay}
                   onEnded={handleAdEnded}
+                  onError={() => setVastMediaUrl(null)}
                   onClick={() => {
                     if (vastClickThrough) {
                       window.open(vastClickThrough, "_blank", "noopener,noreferrer");
@@ -1042,16 +1217,28 @@ export function TubiPlayer({
             )}
 
             {/* Slim Top Strip - AD pill on left, Countdown on right */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between p-3 sm:p-4">
-              <span className="rounded bg-amber-400 text-black px-2 py-0.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider shadow-md">
-                AD
-              </span>
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 p-3 sm:p-4">
+              <div className="flex items-center gap-2">
+                <span className="rounded bg-amber-400 text-black px-2 py-0.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider shadow-md">
+                  AD
+                </span>
+                {adPodQueue.length > 1 ? (
+                  <span className="rounded-full border border-white/15 bg-black/65 px-2.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-md">
+                    Ad {adPodIndex + 1} of {adPodQueue.length}
+                  </span>
+                ) : null}
+                {adBreakKind === "midroll" && activeBreakInfo ? (
+                  <span className="hidden sm:inline-block rounded-full border border-purple-400/30 bg-purple-950/75 px-2.5 py-0.5 text-[10px] font-semibold text-purple-200 backdrop-blur-md">
+                    Break {activeBreakInfo.index} of {activeBreakInfo.total}
+                  </span>
+                ) : null}
+              </div>
 
               <div className="rounded-full border border-white/20 bg-black/70 px-3 py-1 text-[11px] sm:text-[12px] font-semibold tabular-nums text-white/90 backdrop-blur-md">
                 {adRemaining > 0 ? (
                   <>Ad • <span className="font-bold text-amber-300">{formatTime(adRemaining)}</span></>
                 ) : (
-                  "Starting presentation..."
+                  adBreakKind === "midroll" ? "Resuming title..." : "Starting presentation..."
                 )}
               </div>
             </div>
@@ -1471,6 +1658,24 @@ export function TubiPlayer({
               style={{ width: `${isScrubbing ? hoverPercent : playedPercent}%` }}
             />
 
+            {/* Tubi Mid-Roll Ad Break Cue Markers */}
+            {!hasAdFree && vastAdTiming !== "pre-roll" && duration > 0 && cuePoints.map((cp) => {
+              if (cp.timestampSeconds <= 0 || cp.timestampSeconds >= duration - 15) return null;
+              const pct = (cp.timestampSeconds / duration) * 100;
+              const passed = triggeredCuesRef.current.has(cp.timestampSeconds) || currentTime > cp.timestampSeconds + 2;
+              return (
+                <div
+                  key={cp.timestampSeconds}
+                  title={`${cp.label} (${formatTime(cp.timestampSeconds)})`}
+                  className={cn(
+                    "pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[3px] h-2.5 rounded-full transition-all group-hover/scrub:h-3.5",
+                    passed ? "bg-amber-300/40" : "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+                  )}
+                  style={{ left: `${pct}%` }}
+                />
+              );
+            })}
+
             {/* Scrubber Knob */}
             <div
               className={cn(
@@ -1806,6 +2011,36 @@ export function TubiPlayer({
           </a>
         </div>
       ) : null}
+
+      {/* Live AVOD Ad-Break Status Caption */}
+      <p className="text-center text-[11px] text-white/45" data-testid="player-ad-status-caption">
+        {hasAdFree ? (
+          "FamilyFlix VIP · Ad-Free playback active."
+        ) : showingAd ? (
+          adBreakKind === "midroll" ? (
+            <>
+              Commercial break{activeBreakInfo ? ` (${activeBreakInfo.index} of ${activeBreakInfo.total})` : ""} · Resuming at {formatTime(activeBreakInfo?.resumeAt ?? currentTime)} · {adRemaining}s remaining. Ads keep FamilyFlix 100% free.
+            </>
+          ) : (
+            <>Your title starts after a short ad break ({adRemaining}s remaining). Ads keep FamilyFlix 100% free.</>
+          )
+        ) : (() => {
+          const remainingCues =
+            vastAdTiming !== "pre-roll"
+              ? cuePoints.filter(
+                  (cp) =>
+                    cp.timestampSeconds > currentTime &&
+                    !triggeredCuesRef.current.has(cp.timestampSeconds) &&
+                    (duration <= 0 || cp.timestampSeconds < duration - 15)
+                )
+              : [];
+          const nextCue = remainingCues[0];
+          if (nextCue) {
+            return `Next commercial break at ${formatTime(nextCue.timestampSeconds)} · ${remainingCues.length} scheduled break${remainingCues.length === 1 ? "" : "s"} remaining. Ads keep FamilyFlix 100% free.`;
+          }
+          return "Streaming free on FamilyFlix. Ads keep FamilyFlix 100% free.";
+        })()}
+      </p>
     </div>
   );
 }

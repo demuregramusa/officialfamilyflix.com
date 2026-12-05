@@ -2,6 +2,7 @@ import { db, adCampaigns, adCreatives, adCuePoints, adEvents, adFrequencyLogs, m
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { logger } from "./logger";
 import { createHash } from "crypto";
+import { getMonetizationConfig } from "./monetization";
 
 export interface AdDecisionParams {
   placement: "preroll" | "midroll" | "pause" | "interactive";
@@ -60,9 +61,65 @@ export interface CuePointItem {
 }
 
 function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, "0")}:${rem.toString().padStart(2, "0")}`;
+  }
+  return `${m}:${rem.toString().padStart(2, "0")}`;
+}
+
+function stripCdata(raw: string): string {
+  return raw.replace(/^<!\[CDATA\[/, "").replace(/\]\]>$/, "").trim();
+}
+
+async function resolveVastTagServerSide(vastUrl: string): Promise<{
+  mediaUrl?: string;
+  durationSeconds?: number;
+  clickThroughUrl?: string;
+  title?: string;
+  advertiserName?: string;
+} | null> {
+  try {
+    const res = await fetch(vastUrl, {
+      headers: { Accept: "application/xml, text/xml, */*" },
+      signal: AbortSignal.timeout(2800),
+    });
+    if (!res.ok) return null;
+    const xml = await res.text();
+    if (!xml || !xml.includes("<VAST")) return null;
+
+    const mediaMatches = [...xml.matchAll(/<MediaFile[^>]*>([\s\S]*?)<\/MediaFile>/gi)];
+    const mp4Match =
+      mediaMatches.find((m) => /video\/mp4/i.test(m[0])) || mediaMatches[0];
+    const mediaUrl = mp4Match ? stripCdata(mp4Match[1]) : undefined;
+    if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return null;
+
+    let durationSeconds: number | undefined;
+    const durMatch = xml.match(/<Duration>([\s\S]*?)<\/Duration>/i);
+    if (durMatch) {
+      const parts = stripCdata(durMatch[1]).split(":").map(Number);
+      if (parts.length === 3 && parts.every(Number.isFinite)) {
+        durationSeconds = Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+      }
+    }
+
+    const clickMatch = xml.match(/<ClickThrough[^>]*>([\s\S]*?)<\/ClickThrough>/i);
+    const titleMatch = xml.match(/<AdTitle[^>]*>([\s\S]*?)<\/AdTitle>/i);
+    const advMatch = xml.match(/<Advertiser[^>]*>([\s\S]*?)<\/Advertiser>/i);
+
+    return {
+      mediaUrl,
+      durationSeconds: durationSeconds && durationSeconds > 0 ? Math.min(120, Math.max(10, durationSeconds)) : undefined,
+      clickThroughUrl: clickMatch ? stripCdata(clickMatch[1]) : undefined,
+      title: titleMatch ? stripCdata(titleMatch[1]) : undefined,
+      advertiserName: advMatch ? stripCdata(advMatch[1]) : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function hashClientIp(ip?: string): string {
@@ -195,56 +252,79 @@ export async function getAdDecision(params: AdDecisionParams): Promise<AdPod | n
     }
 
     if (selectedAds.length === 0) {
-      return getDefaultAdPod(placement, sessionId, titleSlug, episodeId);
+      return await getDefaultAdPod(placement, sessionId, titleSlug, episodeId);
+    }
+
+    // Enrich any campaign creative whose mediaUrl is empty by resolving its VAST XML server-side
+    for (const ad of selectedAds) {
+      if (!ad.mediaUrl && ad.vastTagUrl && placement !== "pause") {
+        const resolved = await resolveVastTagServerSide(ad.vastTagUrl);
+        if (resolved?.mediaUrl) {
+          ad.mediaUrl = resolved.mediaUrl;
+          if (resolved.durationSeconds) ad.durationSeconds = resolved.durationSeconds;
+          if (resolved.clickThroughUrl && !ad.clickThroughUrl) ad.clickThroughUrl = resolved.clickThroughUrl;
+          if (resolved.title) ad.title = resolved.title;
+          if (resolved.advertiserName) ad.advertiserName = resolved.advertiserName;
+        }
+      }
     }
 
     return {
       podId: `pod-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       placement,
       cuePointSeconds: params.currentTime,
-      totalDurationSeconds: podDuration,
+      totalDurationSeconds: selectedAds.reduce((sum, item) => sum + item.durationSeconds, 0),
       maxAds: selectedAds.length,
       ads: selectedAds,
     };
   } catch (error) {
     logger.warn({ err: error }, "Error computing ad decision, returning fallback ad pod");
-    return getDefaultAdPod(placement, sessionId, titleSlug, episodeId);
+    return await getDefaultAdPod(placement, sessionId, titleSlug, episodeId);
   }
 }
 
-// Default Fallback Ad Pod (uses Monetag / HilltopAds Zone #7651065)
-function getDefaultAdPod(
+// Default Fallback Ad Pod (uses configured VAST tag or Monetag / HilltopAds Zone #7651065)
+async function getDefaultAdPod(
   placement: "preroll" | "midroll" | "pause" | "interactive",
   sessionId: string,
   titleSlug?: string,
   episodeId?: string
-): AdPod {
-  const defaultVast = "https://crookedagreement.com/d.mwFNzOdIGPN/vhZyGAUT/UeCmO9YubZkU/lJkPPdTmcx2/NTTcEMwnNpjJURtjNCzjYF1_MmT/A/2hOAQv";
+): Promise<AdPod> {
+  let defaultVast = "https://crookedagreement.com/d.mwFNzOdIGPN/vhZyGAUT/UeCmO9YubZkU/lJkPPdTmcx2/NTTcEMwnNpjJURtjNCzjYF1_MmT/A/2hOAQv";
+  try {
+    const monetization = await getMonetizationConfig();
+    if (monetization.vastAdTagUrl && /^https?:\/\//i.test(monetization.vastAdTagUrl)) {
+      defaultVast = monetization.vastAdTagUrl;
+    }
+  } catch {}
+
+  const resolved = placement === "pause" ? null : await resolveVastTagServerSide(defaultVast);
   const dummyCampaignId = "00000000-0000-0000-0000-000000000001";
   const dummyCreativeId = "00000000-0000-0000-0000-000000000002";
+  const spotDuration = placement === "pause" ? 0 : (resolved?.durationSeconds ?? 30);
 
   return {
-    podId: `pod-default-${Date.now()}`,
+    podId: `pod-default-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     placement,
-    totalDurationSeconds: placement === "pause" ? 0 : 60,
+    totalDurationSeconds: spotDuration,
     maxAds: 1,
     ads: [
       {
         id: dummyCreativeId,
         campaignId: dummyCampaignId,
         creativeId: dummyCreativeId,
-        advertiserName: "HilltopAds / Monetag Zone #7651065",
-        title: "FamilyFlix Free Streaming Sponsor",
-        creativeType: "vast_tag",
-        mediaUrl: null,
+        advertiserName: resolved?.advertiserName || "FamilyFlix Ad Network · Sponsor Partner",
+        title: resolved?.title || (placement === "midroll" ? "Commercial Break · FamilyFlix Free Streaming" : "FamilyFlix Free Streaming Sponsor"),
+        creativeType: resolved?.mediaUrl ? "video" : "vast_tag",
+        mediaUrl: resolved?.mediaUrl || null,
         vastTagUrl: defaultVast,
-        durationSeconds: placement === "pause" ? 0 : 60,
+        durationSeconds: spotDuration,
         isSkippable: true,
-        skipOffsetSeconds: 10,
-        clickThroughUrl: "https://familyflix.demuregram.org",
+        skipOffsetSeconds: Math.min(10, Math.max(5, Math.floor(spotDuration / 3))),
+        clickThroughUrl: resolved?.clickThroughUrl || "https://familyflix.demuregram.org",
         qrCodeUrl: "https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=https%3A%2F%2Ffamilyflix.demuregram.org",
         callToActionText: "Visit Sponsor",
-        sponsorBadgeText: "FamilyFlix Free Streaming Sponsor",
+        sponsorBadgeText: placement === "midroll" ? "Mid-Roll Commercial Break · Free AVOD" : "FamilyFlix Free Streaming Sponsor",
         companionBannerUrl: null,
         trackingUrls: generateTrackingUrls(dummyCampaignId, dummyCreativeId, sessionId, placement),
       },
@@ -268,20 +348,51 @@ function generateTrackingUrls(campaignId: string, creativeId: string, sessionId:
 // -------------------------------------------------------------
 // 2. COMMERCIAL CUE POINTS (MID-ROLL BREAKS)
 // -------------------------------------------------------------
-export async function getCuePointsForTitle(slug: string, episodeId?: string): Promise<CuePointItem[]> {
+export async function getCuePointsForTitle(
+  slug: string,
+  episodeId?: string,
+  durationSecondsOverride?: number
+): Promise<CuePointItem[]> {
   try {
-    // 1. Check database for specific movie or episode
     let movieId: string | undefined;
-    let titleDuration = 5400; // default 90 mins
+    let movieKind: string = "movie";
+    let effectiveDurationSec =
+      durationSecondsOverride && Number.isFinite(durationSecondsOverride) && durationSecondsOverride > 60
+        ? Math.floor(durationSecondsOverride)
+        : 0;
 
     const [movieRow] = await db
-      .select({ id: movies.id })
+      .select({
+        id: movies.id,
+        kind: movies.kind,
+        durationMinutes: movies.durationMinutes,
+      })
       .from(movies)
       .where(eq(movies.slug, slug))
       .limit(1);
 
     if (movieRow) {
       movieId = movieRow.id;
+      movieKind = movieRow.kind;
+      if (!effectiveDurationSec && movieRow.durationMinutes && movieRow.durationMinutes > 5) {
+        effectiveDurationSec = movieRow.durationMinutes * 60;
+      }
+    }
+
+    if (episodeId) {
+      const [epRow] = await db
+        .select({ durationMinutes: seriesEpisodes.durationMinutes })
+        .from(seriesEpisodes)
+        .where(eq(seriesEpisodes.id, episodeId))
+        .limit(1);
+      if (!durationSecondsOverride && epRow?.durationMinutes && epRow.durationMinutes > 3) {
+        effectiveDurationSec = epRow.durationMinutes * 60;
+      }
+    }
+
+    const isSeries = Boolean(episodeId) || movieKind === "series";
+    if (!effectiveDurationSec) {
+      effectiveDurationSec = isSeries ? 2400 : 5400; // 40m episode or 90m movie fallback
     }
 
     if (movieId) {
@@ -295,8 +406,12 @@ export async function getCuePointsForTitle(slug: string, episodeId?: string): Pr
         )
         .orderBy(adCuePoints.timestampSeconds);
 
-      if (dbCuePoints.length > 0) {
-        return dbCuePoints.map((cp) => ({
+      const validDbCues = dbCuePoints.filter(
+        (cp) => cp.timestampSeconds >= 60 && cp.timestampSeconds <= Math.max(120, effectiveDurationSec - 60)
+      );
+
+      if (validDbCues.length > 0) {
+        return validDbCues.map((cp) => ({
           timestampSeconds: cp.timestampSeconds,
           formattedTime: formatTime(cp.timestampSeconds),
           cueType: cp.cueType,
@@ -307,26 +422,42 @@ export async function getCuePointsForTitle(slug: string, episodeId?: string): Pr
       }
     }
 
-    // 2. Dynamic television-grade AVOD cue points (Tubi-style 10-15 minute cadence)
-    // 4 to 6 commercial breaks per 90-minute movie
-    const dynamicCueSeconds = episodeId
-      ? [420, 840] // 7m, 14m for TV episodes
-      : [840, 1800, 2760, 3720, 4680]; // 14m, 30m, 46m, 62m, 78m for feature films
+    // Dynamic Tubi-style AVOD cue schedule across the full title runtime
+    const minTailBufferSec = isSeries ? 90 : 150;
+    const maxCueSec = Math.max(0, effectiveDurationSec - minTailBufferSec);
+    let intervalSec: number;
+    if (isSeries) {
+      intervalSec = effectiveDurationSec <= 1800 ? 360 : 480; // 6m (half-hour sitcom) or 8m (hour drama)
+    } else {
+      intervalSec = effectiveDurationSec <= 4200 ? 720 : 900; // 12m (short feature) or 15m (feature film)
+    }
+
+    const dynamicCueSeconds: number[] = [];
+    for (let t = intervalSec; t <= maxCueSec && dynamicCueSeconds.length < 7; t += intervalSec) {
+      dynamicCueSeconds.push(t);
+    }
+
+    // Ensure at least one mid-roll around midpoint for medium titles (10-15m)
+    if (dynamicCueSeconds.length === 0 && effectiveDurationSec >= 600) {
+      dynamicCueSeconds.push(Math.floor(effectiveDurationSec / 2));
+    }
 
     return dynamicCueSeconds.map((sec, idx) => ({
       timestampSeconds: sec,
       formattedTime: formatTime(sec),
-      cueType: "default_avod",
+      cueType: isSeries ? "act_break_avod" : "default_avod",
       label: `Commercial Break ${idx + 1}`,
       podMaxAds: 2,
-      podMaxDurationSeconds: 45,
+      podMaxDurationSeconds: 60,
     }));
   } catch (error) {
     logger.warn({ err: error }, "Failed to query cue points, returning defaults");
     return [
-      { timestampSeconds: 840, formattedTime: "14:00", cueType: "default_avod", label: "Commercial Break 1", podMaxAds: 2, podMaxDurationSeconds: 45 },
-      { timestampSeconds: 1800, formattedTime: "30:00", cueType: "default_avod", label: "Commercial Break 2", podMaxAds: 2, podMaxDurationSeconds: 45 },
-      { timestampSeconds: 2760, formattedTime: "46:00", cueType: "default_avod", label: "Commercial Break 3", podMaxAds: 2, podMaxDurationSeconds: 45 },
+      { timestampSeconds: 900, formattedTime: "15:00", cueType: "default_avod", label: "Commercial Break 1", podMaxAds: 2, podMaxDurationSeconds: 60 },
+      { timestampSeconds: 1800, formattedTime: "30:00", cueType: "default_avod", label: "Commercial Break 2", podMaxAds: 2, podMaxDurationSeconds: 60 },
+      { timestampSeconds: 2700, formattedTime: "45:00", cueType: "default_avod", label: "Commercial Break 3", podMaxAds: 2, podMaxDurationSeconds: 60 },
+      { timestampSeconds: 3600, formattedTime: "1:00:00", cueType: "default_avod", label: "Commercial Break 4", podMaxAds: 2, podMaxDurationSeconds: 60 },
+      { timestampSeconds: 4500, formattedTime: "1:15:00", cueType: "default_avod", label: "Commercial Break 5", podMaxAds: 2, podMaxDurationSeconds: 60 },
     ];
   }
 }
