@@ -76,12 +76,61 @@ function parseRange(header, size) {
   return { start, end: Math.min(end, size - 1), partial: true };
 }
 
-function pickMp4File(torrent) {
-  return (
-    torrent.files
-      .filter((f) => f.length > 0 && /\.mp4$/i.test(f.name))
-      .sort((a, b) => b.length - a.length)[0] || null
-  );
+function pickVideoFile(torrent) {
+  const files = (torrent.files || []).filter((f) => f.length > 0);
+  const native = files
+    .filter((f) => /\.(mp4|m4v|webm|mov)$/i.test(f.name))
+    .sort((a, b) => b.length - a.length);
+  if (native.length > 0) return native[0];
+  const anyVideo = files
+    .filter((f) => /\.(mkv|avi|ts|mpeg|mpg|flv|wmv)$/i.test(f.name))
+    .sort((a, b) => b.length - a.length);
+  return anyVideo[0] || null;
+}
+
+function contentTypeForFilename(name) {
+  const lower = String(name || "").toLowerCase();
+  if (lower.endsWith(".webm")) return "video/webm";
+  if (lower.endsWith(".mov")) return "video/quicktime";
+  if (lower.endsWith(".mkv")) return "video/x-matroska";
+  if (lower.endsWith(".avi")) return "video/x-msvideo";
+  return "video/mp4";
+}
+
+function waitForExistingTorrent(existing, hashLower) {
+  return new Promise((resolve, reject) => {
+    if (existing.files && existing.files.length > 0) {
+      resolve(existing);
+      return;
+    }
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      existing.removeListener?.("ready", onReady);
+      existing.removeListener?.("metadata", onReady);
+      existing.removeListener?.("error", onErr);
+      fn(val);
+    };
+    const onReady = () => {
+      if (existing.files && existing.files.length > 0) {
+        finish(resolve, existing);
+      }
+    };
+    const onErr = (err) => finish(reject, err);
+    const timer = setTimeout(() => {
+      if ((existing.files?.length || 0) === 0 && (existing.numPeers || 0) === 0) {
+        try {
+          client.remove(hashLower, () => {});
+        } catch {}
+      }
+      finish(reject, new Error("Timed out waiting for torrent metadata."));
+    }, 20_000);
+    existing.on?.("ready", onReady);
+    existing.on?.("metadata", onReady);
+    existing.once?.("error", onErr);
+  });
 }
 
 async function getOrAddTorrent(infoHash, sourceUrl) {
@@ -89,6 +138,13 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
   const existing = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
   if (existing && existing.files.length > 0) return existing;
   if (pendingTorrents.has(hashLower)) return pendingTorrents.get(hashLower);
+  if (existing) {
+    const pExisting = waitForExistingTorrent(existing, hashLower).finally(() => {
+      pendingTorrents.delete(hashLower);
+    });
+    pendingTorrents.set(hashLower, pExisting);
+    return pExisting;
+  }
 
   const p = (async () => {
     await mkdir(CACHE_DIR, { recursive: true });
@@ -121,6 +177,12 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          try {
+            const stuck = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
+            if (stuck && (stuck.files?.length || 0) === 0 && (stuck.numPeers || 0) === 0) {
+              client.remove(hashLower, () => {});
+            }
+          } catch {}
           reject(new Error("Timed out waiting for torrent metadata."));
         }
       }, 20_000);
@@ -195,10 +257,10 @@ const server = http.createServer(async (req, res) => {
 
     try {
       const torrent = await getOrAddTorrent(hash, src);
-      const file = pickMp4File(torrent);
+      const file = pickVideoFile(torrent);
       if (!file) {
         res.writeHead(404, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "No MP4 video file found inside torrent." }));
+        res.end(JSON.stringify({ error: "No video file found inside torrent." }));
         return;
       }
 
@@ -220,12 +282,14 @@ const server = http.createServer(async (req, res) => {
       } catch {}
 
       const contentLength = range.end - range.start + 1;
+      const extMatch = /\.([a-z0-9]{2,5})$/i.exec(file.name || "");
+      const outExt = extMatch ? extMatch[1].toLowerCase() : "mp4";
       const headers = {
         "Accept-Ranges": "bytes",
-        "Content-Type": "video/mp4",
+        "Content-Type": contentTypeForFilename(file.name),
         "Content-Length": String(contentLength),
         "Cache-Control": "private, no-store",
-        "Content-Disposition": `inline; filename="familyflix-${slug}.mp4"`,
+        "Content-Disposition": `inline; filename="familyflix-${slug}.${outExt}"`,
       };
       if (range.partial) {
         headers["Content-Range"] = `bytes ${range.start}-${range.end}/${file.length}`;

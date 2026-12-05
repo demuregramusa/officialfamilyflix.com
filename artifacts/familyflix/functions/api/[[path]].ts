@@ -92,6 +92,7 @@ interface Env {
   DB?: D1Database;
   BACKUP_DB?: D1Database;
   UPSTREAM_API_URL?: string;
+  WEBTORRENT_GATEWAY_URL?: string;
 }
 
 interface EventContext {
@@ -459,13 +460,72 @@ export async function onRequest(context: EventContext): Promise<Response> {
   const db = createFailoverDb(env.DB, env.BACKUP_DB);
 
   // 1. Live Media Byte-Range Streaming (/api/playback/:slug/media & episode media)
-  // Always stream directly through the active WebTorrent Media Gateway origin when configured.
-  if (
-    env.UPSTREAM_API_URL &&
-    /^playback\/.+\/media$/.test(path)
-  ) {
-    const upstream = await proxyUpstream(request, env.UPSTREAM_API_URL);
-    if (upstream) return upstream;
+  const mediaMatch = path.match(/^playback\/([^/]+)(?:\/episodes\/([^/]+))?\/media$/);
+  if (mediaMatch) {
+    const slug = decodeURIComponent(mediaMatch[1]);
+    const episodeId = mediaMatch[2] ? decodeURIComponent(mediaMatch[2]) : null;
+    const gatewayBase = (
+      env.WEBTORRENT_GATEWAY_URL ||
+      env.UPSTREAM_API_URL ||
+      "https://209-74-86-49.sslip.io"
+    ).replace(/\/+$/, "");
+
+    let resolvedHash = "";
+    let directStreamUrl = "";
+    if (db) {
+      try {
+        const row = await db
+          .prepare("SELECT * FROM titles WHERE slug = ? OR id = ? LIMIT 1")
+          .bind(slug, slug)
+          .first<TitleRow>();
+        if (row) {
+          resolvedHash = String(row.info_hash || "").trim();
+          const candidateUrl = episodeId
+            ? rowToTitle(row).episodes.find((e) => e.id === episodeId)?.streamUrl || row.stream_url
+            : row.stream_url;
+          if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
+            directStreamUrl = candidateUrl;
+          }
+        }
+      } catch {
+        // Ignore D1 lookup failures and fall back to upstream proxy
+      }
+    }
+
+    if (directStreamUrl) {
+      try {
+        const directRes = await fetch(directStreamUrl, {
+          method: request.method,
+          headers: buildForwardHeaders(request),
+          redirect: "follow",
+        });
+        if (directRes.status < 500) return directRes;
+      } catch {
+        // Fall through to gateway proxy
+      }
+    }
+
+    if (/^[a-f0-9]{40}$/i.test(resolvedHash)) {
+      try {
+        const gwUrl = new URL(`${gatewayBase}/stream`);
+        gwUrl.searchParams.set("hash", resolvedHash);
+        gwUrl.searchParams.set("slug", slug);
+        const gwRes = await fetch(gwUrl.toString(), {
+          method: request.method,
+          headers: buildForwardHeaders(request),
+          redirect: "follow",
+        });
+        if (gwRes.status < 500) return gwRes;
+      } catch {
+        // Fall through to upstream path proxy
+      }
+    }
+
+    if (env.UPSTREAM_API_URL) {
+      const upstream = await proxyUpstream(request, env.UPSTREAM_API_URL);
+      if (upstream) return upstream;
+    }
+
     return json(
       {
         error: "Media stream gateway is currently reconnecting. Please try again in a moment.",

@@ -646,10 +646,10 @@ export function TubiPlayer({
           if (data.fatal) {
             switch (data.type) {
               case Hls.ErrorTypes.NETWORK_ERROR:
-                hlsInstance.startLoad();
+                hlsInstance?.startLoad();
                 break;
               case Hls.ErrorTypes.MEDIA_ERROR:
-                hlsInstance.recoverMediaError();
+                hlsInstance?.recoverMediaError();
                 break;
               default:
                 setHasError(true);

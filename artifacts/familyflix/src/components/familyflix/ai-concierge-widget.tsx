@@ -670,7 +670,7 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
                         }}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-purple-400/40 bg-purple-600/20 px-3 py-1.5 text-xs font-bold text-purple-200 hover:bg-purple-600/40 transition"
                       >
-                        <span>{msg.action.label || "Go to page"}</span>
+                        <span>{msg.action.name || "Go to page"}</span>
                         <ChevronRight size={13} />
                       </button>
                     )}
