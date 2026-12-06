@@ -982,11 +982,17 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const [playbackFailure, setPlaybackFailure] = useState("");
 
-  const p = useGetPlayback(slug, { query: { enabled: !!slug && !episodeId, queryKey: getGetPlaybackQueryKey(slug), retry: false } });
+  const shouldRetryPlayback = (failureCount: number, error: unknown) => {
+    const status = (error as { status?: number } | null)?.status;
+    return failureCount < 2 && (!status || status >= 500);
+  };
+
+  const p = useGetPlayback(slug, { query: { enabled: !!slug && !episodeId, queryKey: getGetPlaybackQueryKey(slug), retry: shouldRetryPlayback, retryDelay: 800 } });
   const episode = useGetEpisodePlayback(slug, episodeId ?? "", { query: {
     enabled: !!slug && !!episodeId,
     queryKey: getGetEpisodePlaybackQueryKey(slug, episodeId ?? ""),
-    retry: false,
+    retry: shouldRetryPlayback,
+    retryDelay: 800,
   } });
   const movieProgress = useGetPlaybackProgress(slug, { query: {
     enabled: !!userId && isSubscribed && !episodeId,

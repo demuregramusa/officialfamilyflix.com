@@ -34,6 +34,44 @@ setTorrentClientErrorHandler((error) => {
 
 const router = Router();
 
+const DEAD_HASH_COOLDOWN_MS = 5 * 60_000;
+const deadHashCooldown = new Map<string, number>();
+const warmRecentMap = new Map<string, number>();
+
+async function pingGatewayWarm(
+  gatewayBase: string,
+  infoHash: string,
+  sourceUrl: string | null | undefined,
+  slug: string,
+  force = false,
+): Promise<{ ok: boolean; ready?: boolean; piece0Ready?: boolean; peers?: number; downloaded?: number } | null> {
+  const key = infoHash.toLowerCase();
+  const now = Date.now();
+  if (!force && (warmRecentMap.get(key) ?? 0) > now) {
+    return { ok: true };
+  }
+  if (warmRecentMap.size > 500) warmRecentMap.clear();
+  warmRecentMap.set(key, now + 15_000);
+  try {
+    const url = new URL(`${gatewayBase}/warm`);
+    url.searchParams.set("hash", infoHash);
+    url.searchParams.set("slug", slug);
+    if (sourceUrl) url.searchParams.set("src", sourceUrl);
+    const headers: Record<string, string> = {};
+    const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
+    if (gwToken) headers["x-gateway-token"] = gwToken;
+    const res = await fetch(url.toString(), {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    return await res.json().catch(() => ({ ok: true })) as any;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveWebTorrentGatewayUrl(): Promise<string | null> {
   const envUrl = process.env.WEBTORRENT_GATEWAY_URL?.trim().replace(/\/+$/, "");
   if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
@@ -106,7 +144,8 @@ async function serveTorrentMedia(
       : (process.env.FAMILYFLIX_PUBLIC_URL?.trim() || "https://familyflix.demuregram.org");
 
   if (gatewayBase && source.infoHash) {
-    // Build candidate list: primary source first, then alternative approved torrents (720p/1080p x264) for same movie
+    // Build candidate list: primary source first, then all alternative approved torrents sorted by cached/x264/720p/seeders,
+    // deprioritizing any infoHash that recently failed/timed out so retries switch immediately to healthy peers.
     let candidateSources = [source];
     if (source.movieSourceId) {
       try {
@@ -120,14 +159,20 @@ async function serveTorrentMedia(
               eq(importedTorrentSources.rightsStatus, "approved"),
             ),
           );
+        const now = Date.now();
         const others = siblings
           .filter((s) => s.id !== source.id && s.infoHash && s.infoHash !== source.infoHash)
           .sort((a, b) => {
-            const aScore = (a.videoCodec !== "x265" ? 500 : 0) + (a.quality === "720p" ? 200 : a.quality === "1080p" ? 100 : 0) + (a.seeders ?? 0) * 5;
-            const bScore = (b.videoCodec !== "x265" ? 500 : 0) + (b.quality === "720p" ? 200 : b.quality === "1080p" ? 100 : 0) + (b.seeders ?? 0) * 5;
+            const aDead = (deadHashCooldown.get(a.infoHash!.toLowerCase()) ?? 0) > now ? -10000 : 0;
+            const bDead = (deadHashCooldown.get(b.infoHash!.toLowerCase()) ?? 0) > now ? -10000 : 0;
+            const aScore = aDead + (a.videoCodec !== "x265" ? 600 : 0) + (a.quality === "720p" ? 350 : a.quality === "1080p" ? 150 : 0) + Math.min(a.seeders ?? 0, 500) * 10;
+            const bScore = bDead + (b.videoCodec !== "x265" ? 600 : 0) + (b.quality === "720p" ? 350 : b.quality === "1080p" ? 150 : 0) + Math.min(b.seeders ?? 0, 500) * 10;
             return bScore - aScore;
           });
-        candidateSources = [source, ...others.slice(0, 2)];
+        const allCandidates = [source, ...others];
+        const fresh = allCandidates.filter((c) => c.infoHash && (deadHashCooldown.get(c.infoHash.toLowerCase()) ?? 0) <= now);
+        const cooled = allCandidates.filter((c) => !fresh.includes(c));
+        candidateSources = [...fresh, ...cooled];
       } catch {}
     }
 
@@ -135,14 +180,24 @@ async function serveTorrentMedia(
     let lastUpstreamError = "Stream peers are taking longer than expected to respond. Retrying automatically.";
     let gatewayReachable = false;
 
-    for (const candidate of candidateSources) {
-      if (!candidate.infoHash) continue;
+    for (let idx = 0; idx < candidateSources.length; idx++) {
+      const candidate = candidateSources[idx];
+      if (!candidate?.infoHash) continue;
       if (request.destroyed || response.destroyed || response.writableEnded) return;
+
+      const hasMoreCandidates = idx < candidateSources.length - 1;
+      const gwTimeoutMs = hasMoreCandidates ? 11_000 : 18_000;
+      const fetchTimeoutMs = gwTimeoutMs + 4_000;
+
+      // Pre-warm the next fallback candidate concurrently if primary might be cold
+      if (idx === 0 && hasMoreCandidates && candidateSources[1]?.infoHash && !headOnly && request.method !== "HEAD") {
+        void pingGatewayWarm(gatewayBase, candidateSources[1].infoHash, candidateSources[1].sourceUrl, row.movie.slug);
+      }
 
       const connectController = new AbortController();
       const connectTimer = setTimeout(() => {
         connectController.abort(new Error("Gateway upstream response headers timed out."));
-      }, 42_000);
+      }, fetchTimeoutMs);
 
       const onClientAbort = () => {
         clearTimeout(connectTimer);
@@ -155,6 +210,7 @@ async function serveTorrentMedia(
         const upstreamUrl = new URL(`${gatewayBase}/stream`);
         upstreamUrl.searchParams.set("hash", candidate.infoHash);
         upstreamUrl.searchParams.set("slug", row.movie.slug);
+        upstreamUrl.searchParams.set("timeoutMs", String(gwTimeoutMs));
         if (candidate.sourceUrl) upstreamUrl.searchParams.set("src", candidate.sourceUrl);
         const upstreamHeaders: Record<string, string> = {};
         const rangeHeader = request.header("range");
@@ -171,6 +227,7 @@ async function serveTorrentMedia(
         gatewayReachable = true;
 
         if (upstream.ok || upstream.status === 206) {
+          deadHashCooldown.delete(candidate.infoHash.toLowerCase());
           response.status(upstream.status);
           for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
             const val = upstream.headers.get(h);
@@ -221,6 +278,7 @@ async function serveTorrentMedia(
         response.removeListener("close", onClientAbort);
 
         if (upstream.status === 503 || upstream.status === 404) {
+          deadHashCooldown.set(candidate.infoHash.toLowerCase(), Date.now() + DEAD_HASH_COOLDOWN_MS);
           lastUpstreamStatus = upstream.status;
           const ct = upstream.headers.get("content-type") || "";
           if (ct.includes("application/json")) {
@@ -234,6 +292,7 @@ async function serveTorrentMedia(
         request.removeListener("aborted", onClientAbort);
         response.removeListener("close", onClientAbort);
         if (request.destroyed || response.destroyed || response.writableEnded) return;
+        deadHashCooldown.set(candidate.infoHash.toLowerCase(), Date.now() + DEAD_HASH_COOLDOWN_MS);
         request.log?.warn({ err, slug, gatewayBase, hash: candidate.infoHash }, "Gateway fetch attempt failed");
       }
     }
@@ -457,27 +516,41 @@ router.get("/v1/titles", async (request, response) => {
 async function warmTorrentSource(
   torrent: NonNullable<Awaited<ReturnType<typeof getPublicCatalogRowBySlug>>>["torrent"],
   slug: string,
-): Promise<void> {
-  if (!torrent) return;
+  force = false,
+): Promise<{ ok: boolean; ready?: boolean; piece0Ready?: boolean; peers?: number; downloaded?: number } | null> {
+  if (!torrent) return null;
   const gatewayBase = await resolveWebTorrentGatewayUrl();
   if (gatewayBase && torrent.infoHash) {
-    try {
-      const url = new URL(`${gatewayBase}/stream`);
-      url.searchParams.set("hash", torrent.infoHash);
-      url.searchParams.set("slug", slug);
-      if (torrent.sourceUrl) url.searchParams.set("src", torrent.sourceUrl);
-      const headers: Record<string, string> = {};
-      const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
-      if (gwToken) headers["x-gateway-token"] = gwToken;
-      await fetch(url.toString(), {
-        method: "HEAD",
-        headers,
-        signal: AbortSignal.timeout(5000),
-      });
-    } catch {}
-    return;
+    const primaryStatus = await pingGatewayWarm(gatewayBase, torrent.infoHash, torrent.sourceUrl, slug, force);
+    // Also pre-warm highest-ranked healthy sibling in case primary stalls or has slow peers
+    if (torrent.movieSourceId) {
+      db.select()
+        .from(importedTorrentSources)
+        .where(
+          and(
+            eq(importedTorrentSources.movieSourceId, torrent.movieSourceId),
+            eq(importedTorrentSources.playbackStatus, "active"),
+            eq(importedTorrentSources.rightsStatus, "approved"),
+          ),
+        )
+        .then((siblings) => {
+          const fallback = siblings
+            .filter((s) => s.id !== torrent.id && s.infoHash && s.infoHash !== torrent.infoHash)
+            .sort((a, b) => {
+              const aScore = (a.videoCodec !== "x265" ? 600 : 0) + (a.quality === "720p" ? 350 : 150) + Math.min(a.seeders ?? 0, 500) * 10;
+              const bScore = (b.videoCodec !== "x265" ? 600 : 0) + (b.quality === "720p" ? 350 : 150) + Math.min(b.seeders ?? 0, 500) * 10;
+              return bScore - aScore;
+            })[0];
+          if (fallback?.infoHash) {
+            void pingGatewayWarm(gatewayBase, fallback.infoHash, fallback.sourceUrl, slug, false);
+          }
+        })
+        .catch(() => {});
+    }
+    return primaryStatus;
   }
   await openApprovedTorrentMedia(torrent).catch(() => {});
+  return { ok: true };
 }
 
 function isLikelyBotUserAgent(request: import("express").Request): boolean {
@@ -495,6 +568,10 @@ router.get("/v1/titles/:slug", async (request, response) => {
   if (!row) {
     response.status(404).json({ error: "This title is not available in the approved catalog." });
     return;
+  }
+  // Eagerly pre-warm the title's stream chunks onto SSD while user reads details
+  if (row.torrent && !isLikelyBotUserAgent(request)) {
+    warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
   }
   response.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   response.json(toPublicTitleDetail(row));
@@ -588,6 +665,54 @@ router.get("/playback/:slug", async (request, response) => {
     return;
   }
   response.json(playback);
+});
+
+router.all("/playback/:slug/warm", async (request, response): Promise<void> => {
+  if (request.method !== "GET" && request.method !== "POST") {
+    response.status(405).end();
+    return;
+  }
+  const parsed = GetPlaybackParams.safeParse(request.params);
+  if (!parsed.success) {
+    response.status(400).json({ error: "Invalid title slug." });
+    return;
+  }
+  const row = await getPublicCatalogRowBySlug(parsed.data.slug);
+  if (!row) {
+    response.status(404).json({ ok: false, error: "Title not found." });
+    return;
+  }
+  if (!row.torrent) {
+    response.json({ ok: true, ready: true, piece0Ready: true, direct: true });
+    return;
+  }
+  const status = await warmTorrentSource(row.torrent, row.movie.slug, true).catch(() => null);
+  response.setHeader("Cache-Control", "no-store");
+  response.json(status ?? { ok: true, ready: false, piece0Ready: false });
+});
+
+router.all("/playback/:slug/episodes/:episodeId/warm", async (request, response): Promise<void> => {
+  if (request.method !== "GET" && request.method !== "POST") {
+    response.status(405).end();
+    return;
+  }
+  const parsed = GetEpisodePlaybackParams.safeParse(request.params);
+  if (!parsed.success) {
+    response.status(400).json({ error: "Invalid series or episode ID." });
+    return;
+  }
+  const row = await getPublicCatalogRowBySlug(parsed.data.slug);
+  if (!row) {
+    response.status(404).json({ ok: false, error: "Title not found." });
+    return;
+  }
+  if (!row.torrent) {
+    response.json({ ok: true, ready: true, piece0Ready: true, direct: true });
+    return;
+  }
+  const status = await warmTorrentSource(row.torrent, row.movie.slug, true).catch(() => null);
+  response.setHeader("Cache-Control", "no-store");
+  response.json(status ?? { ok: true, ready: false, piece0Ready: false });
 });
 
 router.get("/playback/:slug/media", async (request, response): Promise<void> => {
@@ -938,5 +1063,30 @@ router.get("/ai/tts", async (request, response) => {
     response.status(500).json({ error: "Speech generation failed. Please try again." });
   }
 });
+
+// Gently pre-warm top featured titles into the gateway's persistent SSD cache on boot (spaced cleanly to keep CPU low)
+const bootWarmTimer = setTimeout(() => {
+  void (async () => {
+    try {
+      const gatewayBase = await resolveWebTorrentGatewayUrl();
+      if (!gatewayBase) return;
+      await catalogService.ensureLoaded();
+      const topTitles = catalogService.getAllTitles().slice(0, 15);
+      for (const item of topTitles) {
+        try {
+          const row = await getPublicCatalogRowBySlug(item.slug);
+          if (row?.torrent) {
+            await warmTorrentSource(row.torrent, row.movie.slug, false);
+          }
+        } catch {}
+        await new Promise((r) => {
+          const t = setTimeout(r, 4000);
+          t.unref?.();
+        });
+      }
+    } catch {}
+  })();
+}, 6000);
+bootWarmTimer.unref?.();
 
 export default router;

@@ -952,7 +952,10 @@ export function TubiPlayer({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  // Video source loading, preloading & HLS handling (never reload on showingAd toggle so mid-roll resume stays exact!)
+  const initialTimeRef = useRef(initialTime);
+  initialTimeRef.current = initialTime;
+
+  // Video source loading, preloading & HLS handling (never reload on showingAd toggle or async progress updates!)
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !playback?.url) return;
@@ -969,7 +972,7 @@ export function TubiPlayer({
         hlsInstance.loadSource(playback.url);
         hlsInstance.attachMedia(video);
         hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
-          if (initialTime > 0) performInitialSeek(video, initialTime);
+          if (initialTimeRef.current > 0) performInitialSeek(video, initialTimeRef.current);
           if (!showingAdRef.current) {
             startMainVideoPlayback(video);
           }
@@ -984,7 +987,7 @@ export function TubiPlayer({
                 hlsInstance?.recoverMediaError();
                 break;
               default:
-                setHasError(true);
+                if (!showingAdRef.current) setHasError(true);
                 break;
             }
           }
@@ -1007,7 +1010,16 @@ export function TubiPlayer({
     return () => {
       if (hlsInstance) hlsInstance.destroy();
     };
-  }, [playback?.url, initialTime, performInitialSeek, startMainVideoPlayback]);
+  }, [playback?.url, performInitialSeek, startMainVideoPlayback]);
+
+  // Apply async saved progress seek cleanly once metadata is ready without reloading stream
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || initialTime <= 0 || hasSeekedInitialRef.current) return;
+    if (video.readyState >= 1) {
+      performInitialSeek(video, initialTime);
+    }
+  }, [initialTime, performInitialSeek]);
 
   // Handle Subtitle track change on HTML5 video
   const handleSubtitleChange = useCallback((sub: string) => {
@@ -1109,16 +1121,17 @@ export function TubiPlayer({
         cueRefreshedForDurationRef.current = `${effectiveSlug}:${episodeId || ""}:${Math.round(vidDur)}`;
         fetchCuePoints(vidDur);
       }
-      if (initialTime > 0) {
-        performInitialSeek(video, initialTime);
+      if (initialTimeRef.current > 0) {
+        performInitialSeek(video, initialTimeRef.current);
       }
     };
 
     const onCanPlay = () => {
       clearWaitingTimer();
       setIsBuffering(false);
-      if (initialTime > 0 && !hasSeekedInitialRef.current) {
-        performInitialSeek(video, initialTime);
+      retryCount = 0;
+      if (initialTimeRef.current > 0 && !hasSeekedInitialRef.current) {
+        performInitialSeek(video, initialTimeRef.current);
       }
     };
 
@@ -1134,6 +1147,8 @@ export function TubiPlayer({
       clearWaitingTimer();
       setIsBuffering(false);
       setIsPlaying(true);
+      setHasError(false);
+      retryCount = 0;
     };
     const onPause = () => {
       clearWaitingTimer();
@@ -1142,6 +1157,16 @@ export function TubiPlayer({
     let retryCount = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let resumeOnRetrySec = 0;
+    const warmEndpoint = playback?.url?.startsWith("/api/playback/")
+      ? playback.url.replace(/\/media(?:\?.*)?$/, "/warm")
+      : null;
+
+    const triggerWarmPing = () => {
+      if (warmEndpoint) {
+        fetch(warmEndpoint, { method: "POST" }).catch(() => {});
+      }
+    };
+
     const origOnLoadedForRetry = () => {
       if (resumeOnRetrySec > 2 && video.duration && Number.isFinite(video.duration)) {
         const target = Math.min(resumeOnRetrySec, Math.max(0, video.duration - 1));
@@ -1150,41 +1175,71 @@ export function TubiPlayer({
       }
     };
     const reportPlaybackError = () => {
-      setHasError(true);
-      setIsBuffering(false);
       if (playback?.url?.startsWith("/api/")) {
         fetch(playback.url, { headers: { Range: "bytes=0-1023" } })
           .then(async (res) => {
-            if (res.ok || res.status === 206) return;
+            if (res.ok || res.status === 206) {
+              // Stream just became ready — recover seamlessly without showing error screen
+              if (videoRef.current) {
+                setHasError(false);
+                setStreamErrorDetail(null);
+                setIsBuffering(true);
+                videoRef.current.load();
+                if (!showingAdRef.current) {
+                  videoRef.current.play().catch(() => {});
+                }
+              }
+              return;
+            }
             const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
             if (data?.gatewayUrl && !/127\.0\.0\.1|localhost/i.test(data.gatewayUrl)) {
               setGatewayOriginUrl(data.gatewayUrl);
             }
             if (data?.error) setStreamErrorDetail(data.error);
+            if (!showingAdRef.current) {
+              setHasError(true);
+              setIsBuffering(false);
+            }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!showingAdRef.current) {
+              setHasError(true);
+              setIsBuffering(false);
+            }
+          });
+      } else {
+        setHasError(true);
+        setIsBuffering(false);
       }
     };
     const onError = () => {
-      if (showingAdRef.current) return;
-      if (retryCount < 3) {
+      const cur = videoRef.current?.currentTime || 0;
+      if (cur > 2) resumeOnRetrySec = cur;
+      // Keep retrying silently in background even while pre-roll ads play so the movie is buffered when ads end
+      const maxRetries = showingAdRef.current ? 8 : 6;
+      if (retryCount < maxRetries) {
         retryCount += 1;
-        const cur = videoRef.current?.currentTime || 0;
-        if (cur > 2) resumeOnRetrySec = cur;
-        const delayMs = retryCount === 1 ? 2500 : retryCount === 2 ? 5000 : 8000;
+        const delays = [1200, 2000, 3000, 4500, 6000, 8000, 10000, 10000];
+        const delayMs = delays[Math.min(retryCount - 1, delays.length - 1)];
         setHasError(false);
-        setIsBuffering(true);
+        if (!showingAdRef.current) setIsBuffering(true);
+        triggerWarmPing();
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = setTimeout(() => {
-          if (showingAdRef.current) return;
-          if (videoRef.current) {
-            videoRef.current.load();
-            videoRef.current.play().catch(() => {});
+          const v = videoRef.current;
+          if (!v) return;
+          v.load();
+          if (!showingAdRef.current) {
+            v.play().catch(() => {});
+          } else {
+            v.pause();
           }
         }, delayMs);
         return;
       }
-      reportPlaybackError();
+      if (!showingAdRef.current) {
+        reportPlaybackError();
+      }
     };
     const onEndedInternal = () => {
       if (showingAdRef.current) return;
@@ -1214,31 +1269,65 @@ export function TubiPlayer({
       video.removeEventListener("error", onError);
       video.removeEventListener("ended", onEndedInternal);
     };
-  }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url, fetchCuePoints, requestAdBreak, effectiveSlug, episodeId]);
+  }, [onTimeUpdate, onEnded, performInitialSeek, playback?.url, fetchCuePoints, requestAdBreak, effectiveSlug, episodeId]);
 
-  // Allow enough time (60s across cold peers + auto-retries) before surfacing error
+  // Recover stalls automatically via /warm + soft reload before ever surfacing a stream error
   useEffect(() => {
     if (!isBuffering || showingAd || hasError) return;
+    const warmUrl = playback?.url?.startsWith("/api/playback/")
+      ? playback.url.replace(/\/media(?:\?.*)?$/, "/warm")
+      : null;
+
+    const softKick1 = setTimeout(() => {
+      const video = videoRef.current;
+      if (video && video.readyState < 3 && video.buffered.length === 0) {
+        if (warmUrl) fetch(warmUrl, { method: "POST" }).catch(() => {});
+      }
+    }, 8_000);
+
+    const softKick2 = setTimeout(() => {
+      const video = videoRef.current;
+      if (video && video.readyState < 3 && video.buffered.length === 0) {
+        if (warmUrl) fetch(warmUrl, { method: "POST" }).catch(() => {});
+        video.load();
+        video.play().catch(() => {});
+      }
+    }, 22_000);
+
     const stallTimer = setTimeout(() => {
       const video = videoRef.current;
       if (video && video.readyState < 3 && video.buffered.length === 0) {
-        setHasError(true);
-        setIsBuffering(false);
         if (playback?.url?.startsWith("/api/")) {
           fetch(playback.url, { headers: { Range: "bytes=0-1023" } })
             .then(async (res) => {
-              if (res.ok || res.status === 206) return;
+              if (res.ok || res.status === 206) {
+                video.load();
+                video.play().catch(() => {});
+                return;
+              }
               const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
               if (data?.gatewayUrl && !/127\.0\.0\.1|localhost/i.test(data.gatewayUrl)) {
                 setGatewayOriginUrl(data.gatewayUrl);
               }
               if (data?.error) setStreamErrorDetail(data.error);
+              setHasError(true);
+              setIsBuffering(false);
             })
-            .catch(() => {});
+            .catch(() => {
+              setHasError(true);
+              setIsBuffering(false);
+            });
+        } else {
+          setHasError(true);
+          setIsBuffering(false);
         }
       }
-    }, 60_000);
-    return () => clearTimeout(stallTimer);
+    }, 65_000);
+    return () => {
+      clearTimeout(softKick1);
+      clearTimeout(softKick2);
+      clearTimeout(stallTimer);
+    };
   }, [isBuffering, showingAd, hasError, playback?.url]);
 
   // Tubi Keyboard Shortcuts: Space/K (Play), Left/Right/J/L (Seek 10s), Up/Down (Volume), M (Mute), F (Fullscreen), C (Captions)

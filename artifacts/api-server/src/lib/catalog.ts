@@ -190,15 +190,23 @@ async function hydrateCatalogMovies(movieRows: Movie[]): Promise<CatalogRow[]> {
   const torrentByMovie = new Map<string, typeof importedTorrentSources.$inferSelect>();
   // Prefer cached torrents on disk first, then universal x264 720p/1080p with highest seeders.
   const torrentCacheDir = path.join(os.tmpdir(), "familyflix-torrents");
+  const gatewayMetaDir = path.join(
+    process.env.TORRENT_CACHE_DIR?.trim() || "/var/lib/familyflix-gateway/cache",
+    "_meta",
+  );
   const scoreTorrent = (t: typeof importedTorrentSources.$inferSelect): number => {
-    let score = (t.seeders ?? 0) * 5;
-    if (t.infoHash && fs.existsSync(path.join(torrentCacheDir, `${t.infoHash}.torrent`))) {
-      score += 10000;
+    let score = Math.min(t.seeders ?? 0, 500) * 10;
+    if (
+      t.infoHash &&
+      (fs.existsSync(path.join(gatewayMetaDir, `${t.infoHash.toUpperCase()}.torrent`)) ||
+        fs.existsSync(path.join(torrentCacheDir, `${t.infoHash}.torrent`)))
+    ) {
+      score += 40;
     }
-    if (t.videoCodec !== "x265") score += 500;
+    if (t.videoCodec !== "x265") score += 600;
     if (t.quality === "720p") score += 350;
-    else if (t.quality === "1080p") score += 100;
-    else if (t.quality === "2160p") score -= 500;
+    else if (t.quality === "1080p") score += 150;
+    else if (t.quality === "2160p") score -= 600;
     return score;
   };
   const byBestSource = [...torrentRows].sort(

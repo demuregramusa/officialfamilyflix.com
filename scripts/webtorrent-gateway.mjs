@@ -36,37 +36,44 @@ const HOST = process.env.HOST || "0.0.0.0";
 const GATEWAY_TOKEN = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim() || "";
 const CACHE_DIR = process.env.TORRENT_CACHE_DIR || path.join(os.tmpdir(), "familyflix-gateway-torrents");
 const META_DIR = path.join(CACHE_DIR, "_meta");
-const MAX_ACTIVE_TORRENTS = Math.max(8, Number(process.env.MAX_ACTIVE_TORRENTS || 24));
-const IDLE_EVICT_MS = Math.max(60_000, Number(process.env.TORRENT_IDLE_EVICT_MS || 12 * 60_000));
-const METADATA_TIMEOUT_MS = Math.max(15_000, Number(process.env.TORRENT_METADATA_TIMEOUT_MS || 30_000));
-const FIRST_CHUNK_TIMEOUT_MS = Math.max(15_000, Number(process.env.TORRENT_FIRST_CHUNK_TIMEOUT_MS || 35_000));
+const MAX_ACTIVE_TORRENTS = Math.max(6, Number(process.env.MAX_ACTIVE_TORRENTS || 14));
+const IDLE_EVICT_MS = Math.max(60_000, Number(process.env.TORRENT_IDLE_EVICT_MS || 4 * 60_000));
+const METADATA_TIMEOUT_MS = Math.max(8_000, Number(process.env.TORRENT_METADATA_TIMEOUT_MS || 18_000));
+const FIRST_CHUNK_TIMEOUT_MS = Math.max(8_000, Number(process.env.TORRENT_FIRST_CHUNK_TIMEOUT_MS || 18_000));
+const MAX_DISK_CACHE_BYTES = Math.max(
+  2 * 1024 * 1024 * 1024,
+  Number(process.env.TORRENT_MAX_DISK_CACHE_BYTES || 55 * 1024 * 1024 * 1024),
+);
+
+const DEAD_TRACKER_PATTERNS = /publicbt\.com|istole\.it|ccc\.de|rarbg\.to|openbittorrent\.com:80|1337x|coppersurfer/i;
 
 const TRACKERS = [
   "udp://tracker.opentrackr.org:1337/announce",
   "udp://open.tracker.cl:1337/announce",
   "udp://open.demonii.com:1337/announce",
   "udp://tracker.openbittorrent.com:6969/announce",
-  "udp://tracker.openbittorrent.com:80/announce",
   "udp://open.stealth.si:80/announce",
   "udp://tracker.torrent.eu.org:451/announce",
   "udp://tracker.dler.org:6969/announce",
   "udp://exodus.desync.com:6969/announce",
   "udp://explodie.org:6969/announce",
   "udp://p4p.arenabg.com:1337/announce",
-  "udp://tracker.bittor.pw:1337/announce",
+  "udp://tracker.therarbg.to:6969/announce",
+  "udp://opentracker.io:6969/announce",
   "https://tracker.tamersunion.org:443/announce",
+  "http://tracker.opentrackr.org:1337/announce",
   "wss://tracker.openwebtorrent.com",
   "wss://tracker.btorrent.xyz",
-  "wss://tracker.webtorrent.dev",
 ];
 
 const client = new WebTorrent({
-  maxConns: 350,
+  maxConns: 450,
   dht: true,
-  lsd: true,
-  natPmp: true,
-  natUpnp: true,
-  uploadLimit: 256 * 1024,
+  lsd: false,
+  natPmp: false,
+  natUpnp: false,
+  utp: false,
+  uploadLimit: 128 * 1024,
 });
 
 client.on("error", (err) => {
@@ -74,17 +81,41 @@ client.on("error", (err) => {
 });
 
 const pendingTorrents = new Map();
+// Map<hashLower, { streamIds: Set<symbol>, lastAccessAt: number, warmUntil: number }>
 const torrentActivity = new Map();
 let evictedTorrentsCount = 0;
 
-function touchTorrentActivity(hashLower, streamDelta = 0) {
-  const prev = torrentActivity.get(hashLower) || { activeStreams: 0, lastAccessAt: Date.now() };
-  const next = {
-    activeStreams: Math.max(0, prev.activeStreams + streamDelta),
-    lastAccessAt: Date.now(),
-  };
-  torrentActivity.set(hashLower, next);
-  return next;
+function getActivityEntry(hashLower) {
+  let entry = torrentActivity.get(hashLower);
+  if (!entry) {
+    entry = { streamIds: new Set(), lastAccessAt: Date.now(), warmUntil: 0 };
+    torrentActivity.set(hashLower, entry);
+  }
+  return entry;
+}
+
+function touchTorrentActivity(hashLower, warmMs = 0) {
+  const entry = getActivityEntry(hashLower);
+  entry.lastAccessAt = Date.now();
+  if (warmMs > 0) {
+    entry.warmUntil = Math.max(entry.warmUntil, Date.now() + warmMs);
+  }
+  return entry;
+}
+
+function acquireStreamToken(hashLower) {
+  const entry = touchTorrentActivity(hashLower);
+  const token = Symbol("stream");
+  entry.streamIds.add(token);
+  return token;
+}
+
+function releaseStreamToken(hashLower, token) {
+  const entry = torrentActivity.get(hashLower);
+  if (entry) {
+    entry.streamIds.delete(token);
+    entry.lastAccessAt = Date.now();
+  }
 }
 
 function evictIdleTorrents(forceKeepBelow = MAX_ACTIVE_TORRENTS) {
@@ -92,26 +123,85 @@ function evictIdleTorrents(forceKeepBelow = MAX_ACTIVE_TORRENTS) {
   const candidates = client.torrents
     .map((t) => {
       const h = (t.infoHash || "").toLowerCase();
-      const act = torrentActivity.get(h) || { activeStreams: 0, lastAccessAt: 0 };
-      return { hash: h, activeStreams: act.activeStreams, lastAccessAt: act.lastAccessAt };
+      const act = torrentActivity.get(h);
+      return {
+        hash: h,
+        activeStreams: act ? act.streamIds.size : 0,
+        lastAccessAt: act ? act.lastAccessAt : 0,
+        warmUntil: act ? act.warmUntil : 0,
+      };
     })
     .filter((entry) => entry.hash && entry.activeStreams === 0 && !pendingTorrents.has(entry.hash))
     .sort((a, b) => a.lastAccessAt - b.lastAccessAt);
 
   for (const entry of candidates) {
-    const expired = now - entry.lastAccessAt > IDLE_EVICT_MS;
-    const overCap = client.torrents.length >= forceKeepBelow;
-    if (!expired && !overCap) break;
+    const expired = now - entry.lastAccessAt > IDLE_EVICT_MS && now > entry.warmUntil;
+    const overCap = client.torrents.length >= forceKeepBelow && now > entry.warmUntil;
+    const hardOverCap = client.torrents.length >= forceKeepBelow + 4;
+    if (!expired && !overCap && !hardOverCap) break;
     try {
-      client.remove(entry.hash, { destroyStore: true }, () => {});
+      // Preserve downloaded video pieces on NVMe SSD so subsequent plays start instantaneously!
+      client.remove(entry.hash, { destroyStore: false }, () => {});
       torrentActivity.delete(entry.hash);
       evictedTorrentsCount += 1;
     } catch {}
   }
 }
 
-const evictionInterval = setInterval(() => evictIdleTorrents(MAX_ACTIVE_TORRENTS), 60_000);
+async function getDirSize(dirPath) {
+  let total = 0;
+  try {
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dirPath, ent.name);
+      if (ent.isDirectory()) {
+        total += await getDirSize(full);
+      } else if (ent.isFile()) {
+        const st = await fs.promises.stat(full).catch(() => null);
+        if (st) total += st.size;
+      }
+    }
+  } catch {}
+  return total;
+}
+
+let diskPruneRunning = false;
+async function pruneDiskCacheIfNeeded() {
+  if (diskPruneRunning) return;
+  diskPruneRunning = true;
+  try {
+    const entries = await fs.promises.readdir(CACHE_DIR, { withFileTypes: true }).catch(() => []);
+    const activeNames = new Set(client.torrents.map((t) => t.name).filter(Boolean));
+    const dirs = [];
+    let totalBytes = 0;
+    for (const ent of entries) {
+      if (ent.name === "_meta" || !ent.isDirectory()) continue;
+      const full = path.join(CACHE_DIR, ent.name);
+      const st = await fs.promises.stat(full).catch(() => null);
+      if (!st) continue;
+      const sz = await getDirSize(full);
+      totalBytes += sz;
+      if (!activeNames.has(ent.name)) {
+        dirs.push({ full, mtimeMs: st.mtimeMs, sz });
+      }
+    }
+    if (totalBytes <= MAX_DISK_CACHE_BYTES) return;
+    dirs.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const dir of dirs) {
+      if (totalBytes <= MAX_DISK_CACHE_BYTES * 0.85) break;
+      await fs.promises.rm(dir.full, { recursive: true, force: true }).catch(() => {});
+      totalBytes -= dir.sz;
+    }
+  } catch {}
+  finally {
+    diskPruneRunning = false;
+  }
+}
+
+const evictionInterval = setInterval(() => evictIdleTorrents(MAX_ACTIVE_TORRENTS), 30_000);
 evictionInterval.unref?.();
+const diskPruneInterval = setInterval(() => { void pruneDiskCacheIfNeeded(); }, 5 * 60_000);
+diskPruneInterval.unref?.();
 
 function isValidHash(v) {
   return typeof v === "string" && /^[a-f0-9]{40}$/i.test(v);
@@ -158,9 +248,41 @@ function contentTypeForFilename(name) {
   return "video/mp4";
 }
 
+function filterAndMergeTrackers(torrent) {
+  try {
+    const existing = Array.isArray(torrent.announce) ? torrent.announce : [];
+    const clean = existing.filter((tr) => typeof tr === "string" && !DEAD_TRACKER_PATTERNS.test(tr));
+    const merged = Array.from(new Set([...TRACKERS, ...clean]));
+    torrent.announce = merged;
+    if (torrent.discovery?.tracker?.announce) {
+      torrent.discovery.tracker.announce = merged;
+    }
+  } catch {}
+}
+
+function selectHeadAndMoov(torrent, file, byteStart = 0, lookaheadPieces = 8) {
+  try {
+    const pieceLen = torrent.pieceLength || 1048576;
+    const offset = file.offset || 0;
+    const lastFilePiece = Math.max(
+      0,
+      Math.min((torrent.pieces?.length || 1) - 1, Math.floor((offset + Math.max(0, file.length - 1)) / pieceLen)),
+    );
+    const startP = Math.max(0, Math.floor((offset + byteStart) / pieceLen));
+    const endP = Math.min(lastFilePiece, startP + lookaheadPieces);
+    torrent.select(startP, endP, 10);
+    torrent.critical?.(startP, Math.min(endP, startP + 2));
+    if (byteStart === 0 && lastFilePiece > endP) {
+      // Keep the tail 1-2 pieces prioritized for MP4 moov atoms located at end-of-file
+      torrent.select(Math.max(0, lastFilePiece - 1), lastFilePiece, 9);
+    }
+  } catch {}
+}
+
 function waitForExistingTorrent(existing, hashLower) {
   return new Promise((resolve, reject) => {
     if (existing.files && existing.files.length > 0) {
+      filterAndMergeTrackers(existing);
       resolve(existing);
       return;
     }
@@ -176,13 +298,15 @@ function waitForExistingTorrent(existing, hashLower) {
     };
     const onReady = () => {
       if (existing.files && existing.files.length > 0) {
+        filterAndMergeTrackers(existing);
         finish(resolve, existing);
       }
     };
     const onErr = (err) => finish(reject, err);
     const timer = setTimeout(() => {
       const act = torrentActivity.get(hashLower);
-      if ((existing.files?.length || 0) === 0 && (existing.numPeers || 0) === 0 && (!act || act.activeStreams === 0)) {
+      const activeCount = act ? act.streamIds.size : 0;
+      if ((existing.files?.length || 0) === 0 && (existing.numPeers || 0) === 0 && activeCount === 0) {
         try {
           client.remove(hashLower, { destroyStore: true }, () => {});
           torrentActivity.delete(hashLower);
@@ -196,11 +320,14 @@ function waitForExistingTorrent(existing, hashLower) {
   });
 }
 
-async function getOrAddTorrent(infoHash, sourceUrl) {
+async function getOrAddTorrent(infoHash, sourceUrl, warmMs = 0) {
   const hashLower = infoHash.toLowerCase();
-  touchTorrentActivity(hashLower, 0);
+  touchTorrentActivity(hashLower, warmMs);
   const existing = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
-  if (existing && existing.files.length > 0) return existing;
+  if (existing && existing.files.length > 0) {
+    filterAndMergeTrackers(existing);
+    return existing;
+  }
   if (pendingTorrents.has(hashLower)) return pendingTorrents.get(hashLower);
   if (existing) {
     const pExisting = waitForExistingTorrent(existing, hashLower).finally(() => {
@@ -231,7 +358,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
     if (!torrentBuf && sourceUrl && /^https?:\/\//i.test(sourceUrl)) {
       try {
         const res = await fetch(sourceUrl, {
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(4000),
           headers: { "User-Agent": "Mozilla/5.0", Referer: "https://yts.pw/" },
         });
         if (res.ok) {
@@ -252,7 +379,8 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
           try {
             const stuck = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
             const act = torrentActivity.get(hashLower);
-            if (stuck && (stuck.files?.length || 0) === 0 && (stuck.numPeers || 0) === 0 && (!act || act.activeStreams === 0)) {
+            const activeCount = act ? act.streamIds.size : 0;
+            if (stuck && (stuck.files?.length || 0) === 0 && (stuck.downloaded || 0) === 0 && (stuck.numPeers || 0) === 0 && activeCount === 0) {
               client.remove(hashLower, { destroyStore: true }, () => {});
               torrentActivity.delete(hashLower);
             }
@@ -267,6 +395,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
         target,
         { path: CACHE_DIR, deselect: true, strategy: "sequential", announce: TRACKERS },
         (readyTorrent) => {
+          filterAndMergeTrackers(readyTorrent);
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -281,6 +410,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
         reject(err);
       });
       if (torrent.files.length > 0 && !settled) {
+        filterAndMergeTrackers(torrent);
         settled = true;
         clearTimeout(timer);
         resolve(torrent);
@@ -299,7 +429,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === "/" || url.pathname === "/health" || url.pathname === "/api/health") {
     let activeStreamsTotal = 0;
-    for (const v of torrentActivity.values()) activeStreamsTotal += v.activeStreams;
+    for (const v of torrentActivity.values()) activeStreamsTotal += v.streamIds.size;
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(
       JSON.stringify({
@@ -322,10 +452,58 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === "/warm") {
+    const hash = url.searchParams.get("hash") || "";
+    const src = url.searchParams.get("src") || "";
+    if (!isValidHash(hash)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Valid 40-char hex infoHash (?hash=...) is required." }));
+      return;
+    }
+    const hashLower = hash.toLowerCase();
+    touchTorrentActivity(hashLower, 90_000);
+    const warmPromise = getOrAddTorrent(hash, src, 90_000)
+      .then((torrent) => {
+        const file = pickVideoFile(torrent);
+        if (file) selectHeadAndMoov(torrent, file, 0, 6);
+        return torrent;
+      })
+      .catch(() => null);
+
+    // Return fast (~250ms max wait if metadata is instant) so caller never blocks
+    const torrent = await Promise.race([
+      warmPromise,
+      new Promise((r) => setTimeout(() => r(client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower) || null), 250)),
+    ]);
+    const file = torrent ? pickVideoFile(torrent) : null;
+    let piece0Ready = false;
+    if (torrent && file) {
+      const pieceLen = torrent.pieceLength || 1048576;
+      const startP = Math.max(0, Math.floor((file.offset || 0) / pieceLen));
+      piece0Ready = Boolean(torrent.bitfield?.get?.(startP));
+    }
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        hash: hashLower,
+        ready: Boolean(file),
+        piece0Ready,
+        peers: torrent?.numPeers || 0,
+        downloaded: torrent?.downloaded || 0,
+      }),
+    );
+    return;
+  }
+
   if (url.pathname === "/stream" || /^\/api\/playback\/[^/]+(?:\/episodes\/[^/]+)?\/media$/.test(url.pathname)) {
     const hash = url.searchParams.get("hash") || "";
     const src = url.searchParams.get("src") || "";
     const slug = url.searchParams.get("slug") || "video";
+    const reqTimeoutRaw = Number(url.searchParams.get("timeoutMs") || FIRST_CHUNK_TIMEOUT_MS);
+    const chunkTimeoutMs = Number.isFinite(reqTimeoutRaw)
+      ? Math.max(5_000, Math.min(45_000, reqTimeoutRaw))
+      : FIRST_CHUNK_TIMEOUT_MS;
 
     if (!isValidHash(hash)) {
       res.writeHead(400, { "Content-Type": "application/json" });
@@ -334,13 +512,26 @@ const server = http.createServer(async (req, res) => {
     }
 
     const hashLower = hash.toLowerCase();
-    let streamTracked = false;
+    let streamToken = null;
+    let activeReadStream = null;
     const releaseStream = () => {
-      if (streamTracked) {
-        streamTracked = false;
-        touchTorrentActivity(hashLower, -1);
+      if (streamToken) {
+        const tok = streamToken;
+        streamToken = null;
+        releaseStreamToken(hashLower, tok);
       }
     };
+    const cleanupAll = () => {
+      releaseStream();
+      if (activeReadStream && !activeReadStream.destroyed) {
+        try { activeReadStream.destroy(); } catch {}
+      }
+      activeReadStream = null;
+    };
+
+    res.once("close", cleanupAll);
+    res.once("finish", releaseStream);
+    req.once("aborted", cleanupAll);
 
     try {
       const torrent = await getOrAddTorrent(hash, src);
@@ -358,18 +549,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const pieceLen = torrent.pieceLength || 1048576;
-      const offset = file.offset || 0;
-      const lastFilePiece = Math.max(0, Math.min((torrent.pieces?.length || 1) - 1, Math.floor((offset + file.length) / pieceLen)));
-      const startP = Math.max(0, Math.floor((offset + range.start) / pieceLen));
-      const endP = Math.min(lastFilePiece, startP + 3);
-      try {
-        torrent.select(startP, endP, 10);
-        torrent.critical?.(startP, Math.min(endP, startP + 1));
-        if (range.start === 0 && lastFilePiece > endP) {
-          torrent.select(Math.max(0, lastFilePiece - 1), lastFilePiece, 8);
-        }
-      } catch {}
+      selectHeadAndMoov(torrent, file, range.start, 8);
 
       const contentLength = range.end - range.start + 1;
       const extMatch = /\.([a-z0-9]{2,5})$/i.exec(file.name || "");
@@ -386,15 +566,16 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === "HEAD") {
+        touchTorrentActivity(hashLower, 60_000);
         res.writeHead(range.partial ? 206 : 200, headers);
         res.end();
         return;
       }
 
-      touchTorrentActivity(hashLower, 1);
-      streamTracked = true;
-
+      streamToken = acquireStreamToken(hashLower);
       const stream = file.createReadStream({ start: range.start, end: range.end });
+      activeReadStream = stream;
+
       const firstChunk = await new Promise((resolve, reject) => {
         let settled = false;
         const timer = setTimeout(() => {
@@ -402,8 +583,8 @@ const server = http.createServer(async (req, res) => {
           settled = true;
           cleanup();
           try { stream.destroy(); } catch {}
-          reject(new Error(`No BitTorrent peer data received within ${FIRST_CHUNK_TIMEOUT_MS}ms (peers=${torrent.numPeers}).`));
-        }, FIRST_CHUNK_TIMEOUT_MS);
+          reject(new Error(`No BitTorrent peer data received within ${chunkTimeoutMs}ms (peers=${torrent.numPeers}).`));
+        }, chunkTimeoutMs);
         const onData = (chunk) => {
           if (settled) return;
           settled = true;
@@ -423,56 +604,61 @@ const server = http.createServer(async (req, res) => {
           cleanup();
           reject(err);
         };
-        const onAborted = () => {
+        const onClosedEarly = () => {
           if (settled) return;
           settled = true;
           cleanup();
           try { stream.destroy(); } catch {}
-          reject(new Error("Client aborted."));
+          reject(new Error("Client closed connection."));
         };
         const cleanup = () => {
           clearTimeout(timer);
           stream.removeListener("data", onData);
           stream.removeListener("end", onEnd);
           stream.removeListener("error", onError);
-          req.removeListener("aborted", onAborted);
+          req.removeListener("aborted", onClosedEarly);
+          res.removeListener("close", onClosedEarly);
         };
+        if (res.destroyed || req.destroyed) {
+          onClosedEarly();
+          return;
+        }
         stream.on("data", onData);
         stream.once("end", onEnd);
         stream.once("error", onError);
-        req.once("aborted", onAborted);
+        req.once("aborted", onClosedEarly);
+        res.once("close", onClosedEarly);
       });
 
+      if (res.destroyed || res.writableEnded) {
+        cleanupAll();
+        return;
+      }
+
       res.writeHead(range.partial ? 206 : 200, headers);
-      if (firstChunk && firstChunk.length > 0) res.write(firstChunk);
-      if (firstChunk === null) {
-        releaseStream();
+      if (firstChunk && firstChunk.length > 0) {
+        res.write(firstChunk);
+      }
+
+      const firstLen = firstChunk ? firstChunk.length : 0;
+      if (firstChunk === null || firstLen >= contentLength || stream.readableEnded || stream.destroyed) {
+        cleanupAll();
         res.end();
         return;
       }
 
       stream.once("error", (err) => {
-        releaseStream();
+        cleanupAll();
         if (!res.headersSent) res.writeHead(503);
         try { res.destroy(err); } catch {}
       });
       stream.once("end", releaseStream);
       stream.once("close", releaseStream);
-      req.once("aborted", () => {
-        releaseStream();
-        try { stream.destroy(); } catch {}
-      });
-      res.once("close", () => {
-        releaseStream();
-        if (!res.writableEnded) {
-          try { stream.destroy(); } catch {}
-        }
-      });
       stream.resume();
       stream.pipe(res);
     } catch (err) {
-      releaseStream();
-      if (!res.headersSent) {
+      cleanupAll();
+      if (!res.headersSent && !res.destroyed) {
         res.writeHead(503, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: err?.message || "Torrent stream failed." }));
       }
