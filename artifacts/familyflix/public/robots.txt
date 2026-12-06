@@ -30,4 +30,4 @@ Allow: /
 User-agent: Google-Extended
 Allow: /
 
-Sitemap: https://familyflix.demuregram.com/sitemap.xml
+Sitemap: https://familyflix.demuregram.org/sitemap.xml

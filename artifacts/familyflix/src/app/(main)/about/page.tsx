@@ -15,7 +15,7 @@ const facts = [
   { label: "Original Founding", value: "2023 (as Movie Source)" },
   { label: "Rebranded & Partnered", value: "2026 (under DemureGram)" },
   { label: "Founder & CEO", value: "Prisandra T. Taylor" },
-  { label: "Catalog Size", value: "23,270+ Verified Titles" },
+  { label: "Catalog Size", value: "78,300+ Verified Titles" },
 ];
 
 const offerings = [
@@ -142,7 +142,7 @@ export default function AboutPage() {
               <dt className="text-[11px] uppercase tracking-[0.12em] text-white/30">
                 Website
               </dt>
-              <dd className="mt-0.5 text-white/60">familyflix.demuregram.com</dd>
+              <dd className="mt-0.5 text-white/60">familyflix.demuregram.org</dd>
             </div>
             <div>
               <dt className="text-[11px] uppercase tracking-[0.12em] text-white/30">

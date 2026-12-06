@@ -82,7 +82,7 @@ export default function OpengraphImage() {
             color: "rgba(255,255,255,0.5)",
           }}
         >
-          <span>familyflix.demuregram.com</span>
+          <span>familyflix.demuregram.org</span>
           <span>© 2026 FamilyFlix Media, Inc.</span>
         </div>
       </div>

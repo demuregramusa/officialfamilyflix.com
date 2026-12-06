@@ -112,7 +112,7 @@ export function AboutModal({ isOpen, onClose, onOpenSubscribe }: AboutModalProps
             <ul className="text-xs sm:text-sm text-white/75 space-y-1.5">
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[#00d2ff] shrink-0" />
-                <span><strong>23,270+ Titles</strong> curated across 44 genres</span>
+                <span><strong>78,300+ Titles</strong> curated across 44 genres</span>
               </li>
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[#00d2ff] shrink-0" />
@@ -144,7 +144,7 @@ export function AboutModal({ isOpen, onClose, onOpenSubscribe }: AboutModalProps
             <ul className="text-xs text-white/70 space-y-1">
               <li>• Create free profiles for adults and kids with 24+ custom 3D Demure &amp; Family avatars.</li>
               <li>• Sync your Watchlist and Continue Watching across all devices.</li>
-              <li>• Optional VIP Supporter Pass ($4.99/mo) for 100% ad-free 4K viewing.</li>
+              <li>• Optional VIP Ad-Free Pro ($3.99/mo via live PayPal) for zero ads, 4K viewing &amp; offline downloads.</li>
             </ul>
             {onOpenSubscribe && (
               <button
@@ -199,7 +199,7 @@ export function AboutModal({ isOpen, onClose, onOpenSubscribe }: AboutModalProps
             <span>•</span>
             <a href="/privacy" className="hover:text-white transition-colors">Privacy Policy</a>
             <span>•</span>
-            <a href="mailto:support@familyflix.demuregram.com" className="hover:text-white transition-colors">Contact Support</a>
+            <a href="mailto:support@familyflix.demuregram.org" className="hover:text-white transition-colors">Contact Support</a>
           </div>
         </div>
       </div>

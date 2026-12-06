@@ -948,7 +948,7 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
                   }}
                   className="rounded-full bg-purple-600 hover:bg-purple-500 text-white px-4 py-1.5 font-bold text-xs transition shadow-md"
                 >
-                  \$4.99/mo
+                  $3.99/mo
                 </button>
               </div>
             </div>

@@ -19,12 +19,12 @@ export const site = {
   },
   supportHours: "24 hours a day, 7 days a week",
   contact: {
-    support: "support@familyflix.demuregram.com",
-    press: "press@familyflix.demuregram.com",
-    legal: "legal@familyflix.demuregram.com",
-    privacy: "privacy@familyflix.demuregram.com",
-    advertising: "advertise@familyflix.demuregram.com",
-    developers: "developers@familyflix.demuregram.com",
+    support: "support@familyflix.demuregram.org",
+    press: "press@familyflix.demuregram.org",
+    legal: "legal@familyflix.demuregram.org",
+    privacy: "privacy@familyflix.demuregram.org",
+    advertising: "advertise@familyflix.demuregram.org",
+    developers: "developers@familyflix.demuregram.org",
   },
   developer: {
     licenseFee: 3786.09,

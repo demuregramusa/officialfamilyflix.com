@@ -89,7 +89,7 @@ export function StudioAdminShell({ children }: { children: ReactNode }) {
   } | null)?.user;
   const isAdmin = user?.role === "admin";
   const displayName = user?.name?.trim() || "Demure Admin";
-  const displayEmail = user?.email?.trim() || "admin@familyflix.demuregram.com";
+  const displayEmail = user?.email?.trim() || "admin@familyflix.demuregram.org";
   const roleLabel = isAdmin ? "Admin" : user?.role ? user.role : "Staff";
 
   const visibleGroups = useMemo(() => {

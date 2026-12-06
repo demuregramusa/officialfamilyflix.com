@@ -22,14 +22,14 @@ const DEMURE_PLATFORMS: PlatformCard[] = [
     name: "ChatDPI AI",
     tagline: "Generative image & video synthesis (FLUX.2 & Wan2.2) plus Sync autonomous coding.",
     badge: "AI Platform",
-    url: "https://chat.demuregram.org",
+    url: "https://chat.demuregram.com",
   },
   {
     id: "platform",
     name: "Demure Platform & Sync",
     tagline: "API console, Sync full-stack AI engineering, and unified billing.",
     badge: "Developers",
-    url: "https://platform.demuregram.org",
+    url: "https://platform.demuregram.com",
   },
   {
     id: "brinn",

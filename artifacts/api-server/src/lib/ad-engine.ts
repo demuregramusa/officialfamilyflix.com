@@ -198,7 +198,7 @@ const HOUSE_POD_BACKFILL_SPOTS = [
     advertiserName: "ChatDPI™ AI Concierge",
     title: "Discover Movies & Series With ChatDPI AI",
     durationSeconds: 15,
-    clickThroughUrl: "https://chat.demuregram.org/",
+    clickThroughUrl: "https://chat.demuregram.com/",
     callToActionText: "Try ChatDPI AI",
     sponsorBadgeText: "ChatDPI™ · Intelligent Entertainment Search",
   },
@@ -207,7 +207,7 @@ const HOUSE_POD_BACKFILL_SPOTS = [
     advertiserName: "Demure Platform & Sync",
     title: "Sync Watch Progress & Offline Downloads Across Devices",
     durationSeconds: 15,
-    clickThroughUrl: "https://platform.demuregram.org/",
+    clickThroughUrl: "https://platform.demuregram.com/",
     callToActionText: "Learn More",
     sponsorBadgeText: "Demure Platform & Sync · Cloud Continuity",
   },
@@ -216,7 +216,7 @@ const HOUSE_POD_BACKFILL_SPOTS = [
     advertiserName: "BRiNn™ Mobile",
     title: "Stream Everywhere With BRiNn Wireless & eSIM",
     durationSeconds: 15,
-    clickThroughUrl: "https://brinn.demuregram.org/",
+    clickThroughUrl: "https://brinn.demuregram.com/",
     callToActionText: "See BRiNn Plans",
     sponsorBadgeText: "BRiNn™ Mobile by DemureGram™",
   },
@@ -883,7 +883,7 @@ ${adNodes}
 // -------------------------------------------------------------
 // 5. VMAP 1.0 (VIDEO MULTIPLE AD PLAYLIST) GENERATOR
 // -------------------------------------------------------------
-export function generateVmapXml(cuePoints: CuePointItem[], slug: string, baseUrl = "https://familyflix.demuregram.com"): string {
+export function generateVmapXml(cuePoints: CuePointItem[], slug: string, baseUrl = "https://familyflix.demuregram.org"): string {
   const breaks = cuePoints.map((cp, idx) => {
     const hours = Math.floor(cp.timestampSeconds / 3600).toString().padStart(2, "0");
     const mins = Math.floor((cp.timestampSeconds % 3600) / 60).toString().padStart(2, "0");

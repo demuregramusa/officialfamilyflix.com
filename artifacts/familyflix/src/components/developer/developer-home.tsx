@@ -25,12 +25,12 @@ export function DeveloperHome() {
   const [copied, setCopied] = useState(false);
 
   const codeSnippets = {
-    curl: `# Search 23,000+ public domain titles
-curl -X GET "https://familyflix.demuregram.com/api/v1/movies/search?q=space" \\
+    curl: `# Search 78,300+ public domain titles
+curl -X GET "https://familyflix.demuregram.org/api/v1/movies/search?q=space" \\
   -H "Authorization: Bearer ff_live_your_api_key"
 
 # AI Semantic Search
-curl -X POST "https://familyflix.demuregram.com/api/v1/ai/search" \\
+curl -X POST "https://familyflix.demuregram.org/api/v1/ai/search" \\
   -H "Authorization: Bearer ff_live_your_api_key" \\
   -H "Content-Type: application/json" \\
   -d '{"query": "90s feel-good comedy set in New York"}'`,
@@ -199,11 +199,11 @@ for movie in ai_results.data:
 
               <h3 className="text-2xl font-black uppercase text-white">FamilyFlix Movies & TV API</h3>
               <p className="mt-2 text-sm text-white/70 leading-relaxed">
-                Full programmatic access to 23,000+ public domain and creative commons movies, series, cast, crew, ratings, and real-time streaming availability.
+                Full programmatic access to 78,300+ public domain and creative commons movies, series, cast, crew, ratings, and real-time streaming availability.
               </p>
 
               <ul className="mt-6 space-y-2.5 text-xs text-white/80">
-                <li className="flex items-center gap-2"><Check size={16} className="text-emerald-400" /> 23,272 titles with verified copyright provenance</li>
+                <li className="flex items-center gap-2"><Check size={16} className="text-emerald-400" /> 78,387 titles with verified copyright provenance</li>
                 <li className="flex items-center gap-2"><Check size={16} className="text-emerald-400" /> Movies, TV Series, Seasons, and Episode endpoints</li>
                 <li className="flex items-center gap-2"><Check size={16} className="text-emerald-400" /> All 44 main categories & 20 specialized subgenres</li>
                 <li className="flex items-center gap-2"><Check size={16} className="text-emerald-400" /> Sub-50ms global API gateway response times</li>

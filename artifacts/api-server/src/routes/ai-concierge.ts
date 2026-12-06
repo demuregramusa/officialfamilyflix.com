@@ -287,7 +287,7 @@ router.post("/chat", async (request, response): Promise<void> => {
       }
     } else if (/subscription|plan|vip|ad-free|tier/i.test(lowerPrompt) && !/recommend|play|movie/i.test(lowerPrompt)) {
       if (!userId || !wallet) {
-        replyText = `FamilyFlix offers 100% free ad-supported streaming (AVOD). We also offer FamilyFlix VIP for \$4.99/month, which includes Ad-Free playback, uncapped 1080p Full HD, offline downloading, and 2,000 monthly AI credits!`;
+        replyText = `FamilyFlix offers 100% free ad-supported streaming (AVOD). We also offer FamilyFlix Ad-Free Pro for $3.99/month (via live PayPal), which includes Ad-Free 1080p/4K playback, offline downloading, cloud sync, and 2,000 monthly AI credits!`;
       } else {
         replyText = `You are currently on the ${wallet.plan.toUpperCase()} tier. VIP members enjoy zero ads, 1080p uncapped streaming, and 2,000 AI credits. Would you like to view our subscription plans?`;
         actionResult = {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "familyflix-pwa-v4";
+const CACHE_NAME = "familyflix-pwa-v5";
 const CORE_ASSETS = [
   "/",
   "/site.webmanifest",

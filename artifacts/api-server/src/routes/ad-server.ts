@@ -160,7 +160,7 @@ router.get("/v1/ads/vast", async (req, res) => {
 router.get("/v1/ads/vmap/:slug", async (req, res) => {
   const { slug } = req.params;
   const cuePoints = await getCuePointsForTitle(slug);
-  const baseUrl = `${req.protocol}://${req.get("host") || "familyflix.demuregram.com"}`;
+  const baseUrl = `${req.protocol}://${req.get("host") || "familyflix.demuregram.org"}`;
   const xml = generateVmapXml(cuePoints, slug, baseUrl);
 
   res.setHeader("Content-Type", "application/xml; charset=utf-8");
