@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Allow deliberate, explicitly authorized edits to locked production files
+if [ "${ALLOW_LOCKED_EDIT:-0}" = "1" ]; then
+  exit 0
+fi
+
+LOCK_FILE=".production-lock.json"
+if [ ! -f "$LOCK_FILE" ]; then
+  exit 0
+fi
+
+# Inspect all staged modified, deleted, renamed, or copied files
+STAGED_CHANGES=$(git diff --cached --name-status --diff-filter=MDTR)
+if [ -z "$STAGED_CHANGES" ]; then
+  exit 0
+fi
+
+VIOLATIONS=$(python3 - "$LOCK_FILE" <<'PY'
+import json, subprocess, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    locked = set(json.load(f).get("lockedFiles", []))
+
+out = subprocess.check_output(
+    ["git", "diff", "--cached", "--name-only", "--diff-filter=MDTR"],
+    text=True,
+)
+hits = [line.strip() for line in out.splitlines() if line.strip() in locked]
+for h in hits:
+    print(h)
+PY
+)
+
+if [ -n "$VIOLATIONS" ]; then
+  echo ""
+  echo "ERROR: Commit blocked — the following production files are READ-ONLY (.production-lock.json):"
+  echo "$VIOLATIONS" | sed 's/^/  - /'
+  echo ""
+  echo "New additive files on a feature branch are allowed."
+  echo "To intentionally modify a locked file, run:"
+  echo "  ./scripts/unlock-production.sh"
+  echo "  ALLOW_LOCKED_EDIT=1 git commit ..."
+  echo ""
+  exit 1
+fi

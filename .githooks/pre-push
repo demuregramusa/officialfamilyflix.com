@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Block direct pushes to master/main so production stays untouched unless explicitly authorized
+if [ "${ALLOW_MASTER_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/master" ] || [ "$remote_ref" = "refs/heads/main" ]; then
+    echo ""
+    echo "ERROR: Direct push to protected branch '$remote_ref' is blocked."
+    echo "Push to a feature branch and open a Pull Request instead."
+    echo "If you intentionally need to push directly, run: ALLOW_MASTER_PUSH=1 git push ..."
+    echo ""
+    exit 1
+  fi
+done
