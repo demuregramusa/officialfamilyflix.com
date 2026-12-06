@@ -26,12 +26,14 @@ const PIXEL_GIF = Buffer.from(
 // 1. Ad Decision Request (Pre-Roll, Mid-Roll, Pause Screen)
 router.get("/v1/ads/decision", async (req, res) => {
   const placement = (req.query.placement as any) || "preroll";
-  const titleSlug = req.query.titleSlug as string | undefined;
+  const titleSlug = (req.query.titleSlug || req.query.slug) as string | undefined;
   const episodeId = req.query.episodeId as string | undefined;
   const sessionId = (req.query.sessionId as string) || `session-${Date.now()}`;
   const currentTime = req.query.currentTime ? parseFloat(req.query.currentTime as string) : undefined;
   const deviceType = (req.query.deviceType as string) || "desktop";
   const genre = (req.query.genre as string) || "*";
+  const rawMinAds = req.query.minAds ? parseInt(req.query.minAds as string, 10) : undefined;
+  const rawMaxAds = req.query.maxAds ? parseInt(req.query.maxAds as string, 10) : undefined;
 
   const decision = await getAdDecision({
     placement,
@@ -41,6 +43,8 @@ router.get("/v1/ads/decision", async (req, res) => {
     currentTime,
     deviceType,
     genre,
+    minAds: Number.isFinite(rawMinAds) ? Math.min(5, Math.max(1, rawMinAds!)) : undefined,
+    maxAds: Number.isFinite(rawMaxAds) ? Math.min(5, Math.max(1, rawMaxAds!)) : undefined,
   });
 
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -123,7 +127,7 @@ router.post("/v1/ads/events", async (req, res) => {
   res.json({ success: true });
 });
 
-// 4. Dynamic VAST 3.0 / 4.0 XML Endpoint
+// 4. Dynamic VAST 3.0 / 4.0 XML Endpoint (Multi-Ad Pod Support)
 router.get("/v1/ads/vast", async (req, res) => {
   const placement = (req.query.placement as any) || "preroll";
   const slug = req.query.slug as string | undefined;
@@ -133,17 +137,19 @@ router.get("/v1/ads/vast", async (req, res) => {
     placement,
     titleSlug: slug,
     sessionId,
+    minAds: placement === "midroll" ? 3 : 2,
+    maxAds: placement === "midroll" ? 5 : 3,
   });
 
-  const ad = decision?.ads[0];
-  if (!ad) {
+  const ads = decision?.ads || [];
+  if (ads.length === 0) {
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
     res.send(`<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"/>`);
     return;
   }
 
-  const baseUrl = `${req.protocol}://${req.get("host") || "familyflix.demuregram.com"}`;
-  const xml = generateVastXml(ad, baseUrl);
+  const baseUrl = `${req.protocol}://${req.get("host") || "familyflix.demuregram.org"}`;
+  const xml = generateVastXml(ads, baseUrl);
 
   res.setHeader("Content-Type", "application/xml; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache");

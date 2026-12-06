@@ -53,11 +53,68 @@ interface AdDecisionItem {
   sponsorBadgeText?: string | null;
   durationSeconds?: number | null;
   skipOffsetSeconds?: number | null;
+  isSkippable?: boolean;
   trackingUrls?: {
     start?: string;
     complete?: string;
     skip?: string;
   };
+}
+
+function buildFallbackAdPod(placement: "preroll" | "midroll"): AdDecisionItem[] {
+  if (placement === "midroll") {
+    return [
+      {
+        id: "ff-local-mid-1",
+        advertiserName: "FamilyFlix Ad Network",
+        title: "FamilyFlix Free Streaming — Spot 1",
+        tagline: "Commercial breaks keep 1,000+ movies & shows 100% free.",
+        sponsorBadgeText: "Ad Supported",
+        durationSeconds: 15,
+        isSkippable: false,
+      },
+      {
+        id: "ff-local-mid-2",
+        advertiserName: "FamilyFlix+",
+        title: "Watch Ad-Free & Offline in 1080p",
+        tagline: "Upgrade to FamilyFlix+ to skip all mid-roll breaks and download titles.",
+        sponsorBadgeText: "FamilyFlix+ Upgrade",
+        durationSeconds: 20,
+        isSkippable: false,
+      },
+      {
+        id: "ff-local-mid-3",
+        advertiserName: "DemureGram Platform",
+        title: "Returning to your movie shortly",
+        tagline: "Playback will resume right where you left off.",
+        sponsorBadgeText: "Back Soon",
+        durationSeconds: 15,
+        isSkippable: false,
+      },
+    ];
+  }
+  return [
+    {
+      id: "ff-local-pre-1",
+      advertiserName: "FamilyFlix",
+      title: "FamilyFlix Free Streaming",
+      tagline: "100% free movies and shows supported by brief ads.",
+      sponsorBadgeText: "Free with Ads",
+      durationSeconds: 10,
+      skipOffsetSeconds: 5,
+      isSkippable: true,
+    },
+    {
+      id: "ff-local-pre-2",
+      advertiserName: "FamilyFlix+",
+      title: "Go Ad-Free with FamilyFlix+",
+      tagline: "Zero commercials, offline downloads, and Full HD streaming.",
+      sponsorBadgeText: "FamilyFlix+",
+      durationSeconds: 15,
+      skipOffsetSeconds: 5,
+      isSkippable: true,
+    },
+  ];
 }
 
 interface CuePoint {
@@ -142,7 +199,16 @@ export function TubiPlayer({
   const [adElapsedSec, setAdElapsedSec] = useState(0);
   const [adSkipOffsetSec, setAdSkipOffsetSec] = useState(8);
   const adRemaining = Math.max(0, adDurationSec - adElapsedSec);
+  const adPodRemainingTotal = useMemo(() => {
+    const later = adPodQueue
+      .slice(adPodIndex + 1)
+      .reduce((sum, item) => sum + Math.min(120, Math.max(6, Math.round(Number(item?.durationSeconds || 15)))), 0);
+    return adRemaining + later;
+  }, [adPodQueue, adPodIndex, adRemaining]);
   const [adCanSkip, setAdCanSkip] = useState(false);
+  const [adIsSkippable, setAdIsSkippable] = useState(true);
+  const adStallTicksRef = useRef(0);
+  const adLastVideoTimeRef = useRef(0);
   const [quality, setQuality] = useState(() => (isSubscribed ? "1080p Full HD (Uncapped)" : "720p HD"));
   const [isSavingOffline, setIsSavingOffline] = useState(false);
 
@@ -241,6 +307,8 @@ export function TubiPlayer({
   const cueRefreshedForDurationRef = useRef<string>("");
 
   const applyAdItem = useCallback((ad: AdDecisionItem | null | undefined, placement: "preroll" | "midroll") => {
+    adStallTicksRef.current = 0;
+    adLastVideoTimeRef.current = 0;
     setVastTagUrl(ad?.vastTagUrl || null);
     setVastMediaUrl(ad?.mediaUrl || null);
     setVastClickThrough(ad?.clickThroughUrl || null);
@@ -254,10 +322,16 @@ export function TubiPlayer({
     setAdElapsedSec(0);
     setAdCanSkip(false);
     setHasFiredImpression(false);
-    const dur = ad?.durationSeconds ? Math.min(120, Math.max(10, Math.round(Number(ad.durationSeconds)))) : 30;
-    const skip = ad?.skipOffsetSeconds ? Math.min(20, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))) : 8;
+    const dur = ad?.durationSeconds
+      ? Math.min(120, Math.max(6, Math.round(Number(ad.durationSeconds))))
+      : placement === "midroll"
+      ? 20
+      : 15;
+    const skippable = typeof ad?.isSkippable === "boolean" ? ad.isSkippable : placement === "preroll";
+    setAdIsSkippable(skippable);
+    const skip = ad?.skipOffsetSeconds ? Math.min(20, Math.max(5, Math.round(Number(ad.skipOffsetSeconds)))) : 6;
     setAdDurationSec(dur);
-    setAdSkipOffsetSec(Math.min(skip, Math.max(5, dur - 2)));
+    setAdSkipOffsetSec(Math.min(skip, Math.max(5, dur - 1)));
     if (ad?.trackingUrls?.start) {
       fetch(ad.trackingUrls.start, { keepalive: true }).catch(() => {});
     }
@@ -266,38 +340,59 @@ export function TubiPlayer({
   const requestAdBreak = useCallback(
     (placement: "preroll" | "midroll", breakTime?: number, breakMeta?: { index: number; total: number; label: string }) => {
       const requestId = ++activeAdRequestRef.current;
+      const fallbackPod = buildFallbackAdPod(placement);
       setAdBreakKind(placement);
-      setAdPodQueue([]);
+      setAdPodQueue(fallbackPod);
       setAdPodIndex(0);
       setActiveBreakInfo(
         placement === "midroll" && breakMeta
           ? { ...breakMeta, resumeAt: breakTime ?? midrollResumeTimeRef.current ?? 0 }
           : null
       );
-      applyAdItem(null, placement);
+      applyAdItem(fallbackPod[0], placement);
       setShowingAd(true);
 
       const params = new URLSearchParams({
         placement,
         titleSlug: effectiveSlug,
         sessionId: adSessionIdRef.current,
+        minAds: placement === "midroll" ? "3" : "2",
+        maxAds: placement === "midroll" ? "5" : "3",
       });
       if (episodeId) params.set("episodeId", episodeId);
       if (typeof breakTime === "number" && Number.isFinite(breakTime)) {
         params.set("currentTime", String(Math.round(breakTime)));
       }
 
-      fetch(`/api/v1/ads/decision?${params.toString()}`)
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+
+      fetch(`/api/v1/ads/decision?${params.toString()}`, { signal: controller.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (requestId !== activeAdRequestRef.current) return;
-          const ads: AdDecisionItem[] = Array.isArray(d?.data?.ads) ? d.data.ads : [];
-          if (ads.length === 0) return;
-          setAdPodQueue(ads);
+          const rawAds: AdDecisionItem[] = Array.isArray(d?.data?.ads) ? d.data.ads : [];
+          if (rawAds.length === 0) return;
+
+          const minCount = placement === "midroll" ? 3 : 1;
+          const finalPod = [...rawAds];
+          for (const fb of fallbackPod) {
+            if (finalPod.length >= minCount) break;
+            if (!finalPod.some((existing) => existing.id && existing.id === fb.id)) {
+              finalPod.push(fb);
+            }
+          }
+
+          setAdPodQueue(finalPod);
           setAdPodIndex(0);
-          applyAdItem(ads[0], placement);
+          applyAdItem(finalPod[0], placement);
         })
-        .catch(() => {});
+        .catch(() => {
+          // Keep pre-seeded fallbackPod running smoothly when ad server or ad-blocked requests fail
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
+        });
     },
     [applyAdItem, effectiveSlug, episodeId]
   );
@@ -654,18 +749,34 @@ export function TubiPlayer({
     [isScrubbing, updateScrubTime, onTimeUpdate, duration]
   );
 
-  // Ad elapsed timer (runs without premature cutoff; pauses when video ad is paused)
+  // Ad elapsed timer (runs without premature cutoff; recovers automatically if creative stream stalls or is blocked)
   useEffect(() => {
     if (!showingAd) return;
+    adStallTicksRef.current = 0;
+    adLastVideoTimeRef.current = adVideoRef.current?.currentTime ?? 0;
     const timer = setInterval(() => {
       const adVid = adVideoRef.current;
-      if (vastMediaUrl && adVid && adVid.paused) {
-        return;
+      if (vastMediaUrl && adVid) {
+        const cur = Number.isFinite(adVid.currentTime) ? adVid.currentTime : 0;
+        const progressing = !adVid.paused && !adVid.ended && cur > adLastVideoTimeRef.current + 0.05;
+        if (progressing) {
+          adLastVideoTimeRef.current = cur;
+          adStallTicksRef.current = 0;
+        } else {
+          adStallTicksRef.current += 1;
+          if (adStallTicksRef.current >= 4) {
+            adStallTicksRef.current = 0;
+            setVastMediaUrl(null);
+            setAdDurationSec((d) => Math.min(d, 8));
+            setAdElapsedSec((prev) => prev + 1);
+          }
+          return;
+        }
       }
       setAdElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [showingAd, vastMediaUrl]);
+  }, [showingAd, vastMediaUrl, adPodIndex]);
 
   const startMainVideoPlayback = useCallback((video: HTMLVideoElement | null) => {
     if (!video) return;
@@ -753,13 +864,13 @@ export function TubiPlayer({
 
   useEffect(() => {
     if (!showingAd) return;
-    if (adElapsedSec >= adSkipOffsetSec && !adCanSkip) {
+    if (adIsSkippable && adElapsedSec >= adSkipOffsetSec && !adCanSkip) {
       setAdCanSkip(true);
     }
     if (adElapsedSec >= adDurationSec) {
       handleAdEnded();
     }
-  }, [showingAd, adElapsedSec, adDurationSec, adSkipOffsetSec, adCanSkip, handleAdEnded]);
+  }, [showingAd, adIsSkippable, adElapsedSec, adDurationSec, adSkipOffsetSec, adCanSkip, handleAdEnded]);
 
   const triggerPulse = useCallback((type: "play" | "pause") => {
     setPulseIcon(type);
@@ -1263,12 +1374,15 @@ export function TubiPlayer({
                   onLoadedMetadata={(e) => {
                     const dur = e.currentTarget.duration;
                     if (Number.isFinite(dur) && dur > 0) {
-                      setAdDurationSec(Math.min(120, Math.max(10, Math.round(dur))));
+                      setAdDurationSec(Math.min(120, Math.max(5, Math.round(dur))));
                     }
                   }}
                   onPlay={handleAdPlay}
                   onEnded={handleAdEnded}
-                  onError={() => setVastMediaUrl(null)}
+                  onError={() => {
+                    setVastMediaUrl(null);
+                    setAdDurationSec((d) => Math.min(d, 8));
+                  }}
                   onClick={() => {
                     if (vastClickThrough) {
                       window.open(vastClickThrough, "_blank", "noopener,noreferrer");
@@ -1298,7 +1412,7 @@ export function TubiPlayer({
                 <span className="rounded bg-amber-400 text-black px-2 py-0.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider shadow-md">
                   AD
                 </span>
-                {adPodQueue.length > 1 ? (
+                {adPodQueue.length >= 1 ? (
                   <span className="rounded-full border border-white/15 bg-black/65 px-2.5 py-0.5 text-[10px] font-bold text-white/90 backdrop-blur-md">
                     Ad {adPodIndex + 1} of {adPodQueue.length}
                   </span>
@@ -1312,7 +1426,12 @@ export function TubiPlayer({
 
               <div className="rounded-full border border-white/20 bg-black/70 px-3 py-1 text-[11px] sm:text-[12px] font-semibold tabular-nums text-white/90 backdrop-blur-md">
                 {adRemaining > 0 ? (
-                  <>Ad • <span className="font-bold text-amber-300">{formatTime(adRemaining)}</span></>
+                  <>
+                    Ad · <span className="font-bold text-amber-300">{formatTime(adRemaining)}</span>
+                    {adPodQueue.length > 1 ? (
+                      <span className="ml-1.5 text-white/65">· Break {formatTime(adPodRemainingTotal)}</span>
+                    ) : null}
+                  </>
                 ) : (
                   adBreakKind === "midroll" ? "Resuming title..." : "Starting presentation..."
                 )}
@@ -1354,7 +1473,32 @@ export function TubiPlayer({
               </div>
 
               <div className="pointer-events-auto shrink-0">
-                {adCanSkip ? (
+                {!adIsSkippable ? (
+                  <div
+                    className="button-skip-countdown"
+                    style={{
+                      backgroundColor: "rgba(14, 10, 24, 0.95)",
+                      color: "#ffffff",
+                      borderColor: "rgba(255, 255, 255, 0.25)",
+                    }}
+                    data-testid="status-nonskippable-ad"
+                  >
+                    <Clock size={15} className="text-amber-400 shrink-0" style={{ color: "#fbbf24" }} />
+                    <span style={{ color: "#ffffff", fontWeight: 700 }}>
+                      Commercial · Ad {adPodIndex + 1} of {Math.max(1, adPodQueue.length)}
+                    </span>
+                    <span
+                      className="rounded-md px-1.5 py-0.5 text-xs font-black tabular-nums"
+                      style={{
+                        backgroundColor: "rgba(245, 158, 11, 0.25)",
+                        color: "#fde047",
+                        border: "1px solid rgba(245, 158, 11, 0.5)",
+                      }}
+                    >
+                      {formatTime(adRemaining)}
+                    </span>
+                  </div>
+                ) : adCanSkip ? (
                   <button
                     type="button"
                     onClick={handleSkipAd}
