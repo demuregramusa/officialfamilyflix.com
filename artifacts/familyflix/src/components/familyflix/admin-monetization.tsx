@@ -889,7 +889,9 @@ export function AdminMonetization() {
                   placeholder="e.g. P-5ML427..."
                   className="font-mono text-xs"
                 />
-                <span className="helper">Recurring billing plan identifier for $4.99/mo VIP subscription.</span>
+                <span className="helper">
+                  Live PayPal Plan ID (leave default placeholder blank or enter custom Plan ID; delegates to Live billing.demuregram.com when unset). Webhook: /api/webhooks/paypal
+                </span>
               </div>
 
               <div className="field">

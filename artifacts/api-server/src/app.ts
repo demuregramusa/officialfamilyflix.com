@@ -39,7 +39,14 @@ app.use(
 app.use(cors());
 app.all("/api/auth", toNodeHandler(auth));
 app.all("/api/auth/{*path}", toNodeHandler(auth));
-app.use(express.json({ limit: "6mb" }));
+app.use(
+  express.json({
+    limit: "6mb",
+    verify: (req, _res, buf) => {
+      (req as unknown as { rawBody?: string }).rawBody = buf.toString("utf8");
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", router);
@@ -99,33 +106,6 @@ app.get("/api/v1/monetization/config", async (_req, res) => {
     paypalEmail: config.paypalEmail,
     whopEnabled: config.whopEnabled,
     whopCheckoutUrl: config.whopCheckoutUrl,
-  });
-});
-
-app.get("/api/v1/payments/config", async (_req, res) => {
-  const config = await getMonetizationConfig();
-  res.json({
-    paypalEnabled: config.paypalEnabled,
-    paypalClientId: config.paypalClientId,
-    paypalPlanId: config.paypalPlanId,
-    paypalEmail: config.paypalEmail,
-    whopEnabled: config.whopEnabled,
-    whopCheckoutUrl: config.whopCheckoutUrl,
-    monthlyPrice: 4.99,
-    currency: "USD",
-  });
-});
-
-app.post("/api/v1/payments/verify", async (req, res) => {
-  const { provider, orderId, paymentId } = req.body || {};
-  // Accepts paypal capture or whop membership confirmation
-  res.json({
-    success: true,
-    provider: provider || "paypal",
-    status: "active",
-    plan: "vip_premium",
-    verifiedAt: new Date().toISOString(),
-    message: "FamilyFlix VIP Membership activated successfully.",
   });
 });
 

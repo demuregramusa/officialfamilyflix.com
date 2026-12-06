@@ -26,7 +26,7 @@ import { logger } from "../lib/logger";
 import { isTorrentPlaybackEligible } from "../lib/torrent-source-policy.mjs";
 import { getRequestSession, requireSession } from "../lib/auth-middleware";
 import { generateHumanSpeech } from "../lib/tts-service";
-import { isUserPremiumSubscriber } from "./user";
+import { isUserPremiumSubscriberAsync } from "./user";
 
 setTorrentClientErrorHandler((error) => {
   logger.error({ err: error }, "Torrent client reported an error");
@@ -61,7 +61,7 @@ async function serveTorrentMedia(
 
   if (wantsDownload) {
     const session = await getRequestSession(request).catch(() => null);
-    const isPaid = isUserPremiumSubscriber(session?.user?.id, session?.user?.role);
+    const isPaid = await isUserPremiumSubscriberAsync(session?.user?.id, session?.user?.email, session?.user?.role);
     if (!isPaid) {
       response.status(403).json({
         error: "Offline video downloads are disabled on free accounts. Upgrade to FamilyFlix VIP to unlock downloads.",
@@ -505,7 +505,7 @@ router.get("/playback/history", requireSession, async (_request, response): Prom
   response.setHeader("Vary", "Cookie");
   const sessionUser = response.locals.session.user;
   const userId = sessionUser.id;
-  if (!isUserPremiumSubscriber(userId, sessionUser.role)) {
+  if (!(await isUserPremiumSubscriberAsync(userId, sessionUser.email, sessionUser.role))) {
     response.json({ items: [], cloudSyncEnabled: false, tier: "free" });
     return;
   }
@@ -844,7 +844,7 @@ router.put("/playback/:slug/progress", requireSession, async (request, response)
     return;
   }
   const sessionUser = response.locals.session.user;
-  if (!isUserPremiumSubscriber(sessionUser.id, sessionUser.role)) {
+  if (!(await isUserPremiumSubscriberAsync(sessionUser.id, sessionUser.email, sessionUser.role))) {
     response.json({
       success: false,
       cloudSyncEnabled: false,
@@ -871,7 +871,7 @@ router.put("/playback/:slug/episodes/:episodeId/progress", requireSession, async
     return;
   }
   const sessionUser = response.locals.session.user;
-  if (!isUserPremiumSubscriber(sessionUser.id, sessionUser.role)) {
+  if (!(await isUserPremiumSubscriberAsync(sessionUser.id, sessionUser.email, sessionUser.role))) {
     response.json({
       success: false,
       cloudSyncEnabled: false,

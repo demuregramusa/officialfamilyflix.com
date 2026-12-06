@@ -14,6 +14,7 @@ import developerPortalRouter from "./developer-portal";
 import developerV1Router from "./developer-v1";
 import adServerRouter from "./ad-server";
 import aiConciergeRouter from "./ai-concierge";
+import paymentsRouter from "./payments";
 
 const router: IRouter = Router();
 
@@ -22,6 +23,7 @@ router.use("/v1/ai-concierge", aiConciergeRouter);
 router.use(categoriesRouter);
 router.use(developerPortalRouter);
 router.use(adServerRouter);
+router.use(paymentsRouter);
 router.use(publicRouter);
 router.use(userRouter);
 router.use(copyrightIntakeRouter);

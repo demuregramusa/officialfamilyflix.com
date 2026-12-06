@@ -221,7 +221,7 @@
         const res = await fetch('https://billing.demuregram.com/api/checkout/' + gateway, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ planSlug, interval, email, returnUrl: 'https://familyflix.demuregram.com/?billing=success' })
+          body: JSON.stringify({ planSlug, interval, email, returnUrl: window.location.origin + '/?billing=success&provider=' + gateway + '&plan=' + encodeURIComponent(planSlug) })
         });
         const data = await res.json();
         if (res.ok && data.checkoutUrl) {

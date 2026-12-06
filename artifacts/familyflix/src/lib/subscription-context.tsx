@@ -14,10 +14,28 @@ export interface OfflineDownloadItem {
   episodeName?: string;
 }
 
+export interface SubscriptionMeta {
+  planSlug: string;
+  planName: string;
+  provider: string;
+  subscriptionStatus: string;
+  currentPeriodEnd: string | null;
+}
+
+export interface BillingNotice {
+  type: "pending" | "success" | "error" | "info";
+  message: string;
+}
+
 export interface SubscriptionContextType {
   tier: "free" | "premium";
   isSubscribed: boolean;
   isVerified: boolean;
+  isAuthenticated: boolean;
+  userEmail: string | null;
+  subscriptionMeta: SubscriptionMeta;
+  billingNotice: BillingNotice | null;
+  clearBillingNotice: () => void;
   hasAdFree: boolean;
   hasUncappedQuality: boolean;
   hasSaveToDevice: boolean;
@@ -38,12 +56,20 @@ export interface SubscriptionContextType {
   togglePreOrder: (slug: string, titleName: string) => Promise<boolean>;
   saveToDevice: (item: Omit<OfflineDownloadItem, "savedAt" | "size">) => Promise<void>;
   removeDownload: (slug: string, episodeId?: string) => void;
-  upgradeToVIP: () => void;
-  cancelVIP: () => void;
+  refreshSubscription: () => Promise<boolean>;
+  cancelVIP: () => Promise<void>;
   openSubscriptionModal: () => void;
   closeSubscriptionModal: () => void;
   isSubscriptionModalOpen: boolean;
 }
+
+const DEFAULT_SUB_META: SubscriptionMeta = {
+  planSlug: "familyflix-free",
+  planName: "FamilyFlix Free (AVOD)",
+  provider: "none",
+  subscriptionStatus: "free",
+  currentPeriodEnd: null,
+};
 
 const SubscriptionContext = createContext<SubscriptionContextType | null>(null);
 
@@ -65,7 +91,9 @@ function readJson<T>(key: string, fallback: T): T {
 
 export function SubscriptionProvider({ children }: { children: React.ReactNode }) {
   const { data: session } = authClient.useSession();
-  const userId = (session as unknown as { user?: { id?: string; role?: string } } | null)?.user?.id;
+  const sessionUser = (session as unknown as { user?: { id?: string; role?: string; email?: string } } | null)?.user;
+  const userId = sessionUser?.id;
+  const userEmail = sessionUser?.email || null;
   const userScope = getUserScopeId(userId);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -97,16 +125,13 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
   }, [userScope]);
 
   const isAdmin = session?.user?.role === "admin";
+  const isAuthenticated = Boolean(userId);
 
-  const [localSubscribed, setLocalSubscribed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(scopedKey("familyflix_vip_tier", userScope)) === "premium";
-    } catch {
-      return false;
-    }
-  });
+  const [serverSubscribed, setServerSubscribed] = useState<boolean>(false);
+  const [subscriptionMeta, setSubscriptionMeta] = useState<SubscriptionMeta>(DEFAULT_SUB_META);
+  const [billingNotice, setBillingNotice] = useState<BillingNotice | null>(null);
 
-  const isSubscribed = isAdmin || localSubscribed;
+  const isSubscribed = isAdmin || serverSubscribed;
   const tier: "free" | "premium" = isSubscribed ? "premium" : "free";
 
   const [preOrders, setPreOrders] = useState<string[]>(() =>
@@ -116,6 +141,34 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
   const [offlineDownloads, setOfflineDownloads] = useState<OfflineDownloadItem[]>(() =>
     readJson<OfflineDownloadItem[]>(scopedKey("familyflix_offline_downloads", userScope), [])
   );
+
+  const refreshSubscription = useCallback(async (): Promise<boolean> => {
+    if (!session?.user) {
+      setServerSubscribed(false);
+      setSubscriptionMeta(DEFAULT_SUB_META);
+      return false;
+    }
+    try {
+      const res = await fetch("/api/user/subscription", { credentials: "include", cache: "no-store" });
+      if (!res.ok) return false;
+      const data = await res.json();
+      const active = Boolean(data?.isSubscribed);
+      setServerSubscribed(active);
+      setSubscriptionMeta({
+        planSlug: data?.planSlug || (active ? "familyflix-pro" : "familyflix-free"),
+        planName: data?.name || (active ? "FamilyFlix Ad-Free Pro" : "FamilyFlix Free (AVOD)"),
+        provider: data?.provider || "none",
+        subscriptionStatus: data?.subscriptionStatus || (active ? "active" : "free"),
+        currentPeriodEnd: data?.currentPeriodEnd || null,
+      });
+      try {
+        localStorage.removeItem(scopedKey("familyflix_vip_tier", userScope));
+      } catch {}
+      return active;
+    } catch {
+      return false;
+    }
+  }, [session?.user, userScope]);
 
   // Sync cleanly per userScope & reset whenever user switches or signs out
   useEffect(() => {
@@ -128,36 +181,18 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
     }
 
     if (!session?.user) {
-      setLocalSubscribed(false);
+      setServerSubscribed(false);
+      setSubscriptionMeta(DEFAULT_SUB_META);
       setPreOrders([]);
       setOfflineDownloads([]);
       return;
     }
 
-    try {
-      setLocalSubscribed(localStorage.getItem(scopedKey("familyflix_vip_tier", userScope)) === "premium");
-    } catch {
-      setLocalSubscribed(false);
-    }
     setPreOrders(readJson<string[]>(scopedKey("familyflix_user_preorders", userScope), []));
     setOfflineDownloads(readJson<OfflineDownloadItem[]>(scopedKey("familyflix_offline_downloads", userScope), []));
 
     let cancelled = false;
-    fetch("/api/user/subscription", { credentials: "include", cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (cancelled || !data) return;
-        const serverSub = Boolean(data.isSubscribed);
-        setLocalSubscribed(serverSub);
-        try {
-          if (serverSub) {
-            localStorage.setItem(scopedKey("familyflix_vip_tier", userScope), "premium");
-          } else {
-            localStorage.removeItem(scopedKey("familyflix_vip_tier", userScope));
-          }
-        } catch {}
-      })
-      .catch(() => {});
+    refreshSubscription();
 
     fetch("/api/user/pre-orders", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
@@ -175,24 +210,96 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
     return () => {
       cancelled = true;
     };
-  }, [session?.user, userScope]);
+  }, [session?.user, userScope, refreshSubscription]);
 
-  const upgradeToVIP = useCallback(() => {
-    setLocalSubscribed(true);
-    try {
-      localStorage.setItem(scopedKey("familyflix_vip_tier", userScope), "premium");
-    } catch {}
-    fetch("/api/user/subscription/upgrade", { method: "POST", credentials: "include" }).catch(() => {});
-    setIsModalOpen(false);
-  }, [userScope]);
+  // Confirm PayPal subscription return URL after checkout redirect
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const params = new URLSearchParams(window.location.search);
+    const billingState = params.get("billing");
+    if (!billingState) return undefined;
 
-  const cancelVIP = useCallback(() => {
+    const cleanBillingParams = () => {
+      const nextUrl = new URL(window.location.href);
+      ["billing", "provider", "plan", "interval", "subscription_id", "ba_token", "token"].forEach((k) =>
+        nextUrl.searchParams.delete(k)
+      );
+      window.history.replaceState({}, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+    };
+
+    if (billingState === "canceled") {
+      cleanBillingParams();
+      setBillingNotice({
+        type: "info",
+        message: "PayPal checkout was canceled. Your account remains on the free plan.",
+      });
+      return undefined;
+    }
+
+    if (billingState === "success" && session?.user) {
+      const subscriptionId = params.get("subscription_id") || "";
+      let stopped = false;
+
+      const verifyReturn = async () => {
+        setBillingNotice({
+          type: "pending",
+          message: "Verifying your PayPal subscription with our billing server...",
+        });
+
+        for (let attempt = 0; attempt < 5 && !stopped; attempt++) {
+          try {
+            const res = await fetch("/api/v1/payments/paypal/confirm", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ subscriptionId }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data?.active) {
+              await refreshSubscription();
+              if (!stopped) {
+                cleanBillingParams();
+                setBillingNotice({
+                  type: "success",
+                  message: "PayPal subscription confirmed! Your FamilyFlix VIP membership is active.",
+                });
+                setIsModalOpen(false);
+              }
+              return;
+            }
+          } catch {}
+          if (attempt < 4) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+
+        if (!stopped) {
+          cleanBillingParams();
+          setBillingNotice({
+            type: "info",
+            message: "PayPal approval received. Waiting for PayPal webhook confirmation — refresh shortly if status has not updated yet.",
+          });
+        }
+      };
+
+      verifyReturn();
+      return () => {
+        stopped = true;
+      };
+    }
+    return undefined;
+  }, [session?.user, refreshSubscription]);
+
+  const cancelVIP = useCallback(async () => {
     if (isAdmin) return;
-    setLocalSubscribed(false);
     try {
-      localStorage.removeItem(scopedKey("familyflix_vip_tier", userScope));
+      await fetch("/api/v1/payments/paypal/cancel", {
+        method: "POST",
+        credentials: "include",
+      });
     } catch {}
-  }, [isAdmin, userScope]);
+    await refreshSubscription();
+  }, [isAdmin, refreshSubscription]);
 
   const isPreOrdered = useCallback(
     (slug: string) => preOrders.includes(slug),
@@ -277,6 +384,11 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
         tier,
         isSubscribed,
         isVerified: isSubscribed,
+        isAuthenticated,
+        userEmail,
+        subscriptionMeta,
+        billingNotice,
+        clearBillingNotice: () => setBillingNotice(null),
         hasAdFree: isSubscribed,
         hasUncappedQuality: isSubscribed,
         hasSaveToDevice: isSubscribed,
@@ -297,7 +409,7 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
         togglePreOrder,
         saveToDevice,
         removeDownload,
-        upgradeToVIP,
+        refreshSubscription,
         cancelVIP,
         openSubscriptionModal: () => setIsModalOpen(true),
         closeSubscriptionModal: () => setIsModalOpen(false),
