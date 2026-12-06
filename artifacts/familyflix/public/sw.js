@@ -1,8 +1,10 @@
-const CACHE_NAME = "familyflix-pwa-v2";
+const CACHE_NAME = "familyflix-pwa-v3";
 const CORE_ASSETS = [
   "/",
   "/site.webmanifest",
   "/favicon.ico",
+  "/favicon.svg",
+  "/icon.svg",
   "/icon-192.png",
   "/icon-512.png",
   "/apple-touch-icon.png",

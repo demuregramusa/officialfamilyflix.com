@@ -9,17 +9,44 @@ export interface BrandLogoProps extends SVGProps<SVGSVGElement> {
 export function BrandLogo({ className, ...props }: BrandLogoProps) {
   return (
     <svg
-      className={cn("brand-logo lucide lucide-play", className)}
-      viewBox="0 0 24 24"
+      className={cn("brand-logo", className)}
+      viewBox="0 0 64 64"
       fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
       aria-hidden="true"
       {...props}
     >
-      <polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="currentColor" />
+      {/* Lime-green pitched roof & chimney */}
+      <path
+        d="M32 6L6 26.5c-1.8 1.4-2.1 4-.6 5.6 1.4 1.5 3.7 1.6 5.3.4L32 15.8l21.3 16.7c1.6 1.2 3.9 1.1 5.3-.4 1.5-1.6 1.2-4.2-.6-5.6L50 20.2V13.5c0-1.4-1.1-2.5-2.5-2.5h-4c-1.4 0-2.5 1.1-2.5 2.5v2.2L32 6Z"
+        fill="#8EE000"
+      />
+      {/* House perimeter walls */}
+      <path
+        d="M13.5 31.5V51c0 2.8 2.2 5 5 5H24M50.5 31.5V51c0 2.8-2.2 5-5 5H45M13.5 31.5L32 17.5l18.5 14"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Central green play button */}
+      <path
+        d="M25.5 26.5c0-1.9 2.1-3.1 3.7-2l12.2 7.8c1.5 1 1.5 3.1 0 4.1l-12.2 7.8c-1.6 1-3.7-.1-3.7-2V26.5Z"
+        fill="#8EE000"
+      />
+      {/* Family silhouettes */}
+      <circle cx="31.5" cy="43.5" r="3" fill="currentColor" />
+      <circle cx="40.5" cy="41.5" r="2.6" stroke="currentColor" strokeWidth="2.2" />
+      <circle cx="46.5" cy="36.5" r="2.4" stroke="currentColor" strokeWidth="2.2" />
+      <path
+        d="M27.2 56v-4.2c0-2.4 1.9-4.3 4.3-4.3h6c2.4 0 4.3 1.9 4.3 4.3V56"
+        fill="currentColor"
+      />
+      <path
+        d="M44 43.2c2.2 0 4 1.8 4 4V56"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -36,12 +63,12 @@ export function FamilyFlixLogo({ className }: { className?: string }) {
     >
       <span
         aria-hidden
-        className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] shadow-[0_6px_18px_rgba(0,149,246,0.28)]"
+        className="inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#191919] ring-1 ring-white/15 shadow-[0_6px_18px_rgba(142,224,0,0.22)]"
       >
-        <img src="/icon-192.png" alt="" className="size-full object-cover" />
+        <img src="/icon-192.png?v=20261205" alt="" className="size-full object-cover" />
       </span>
       <span className="brand-word text-[22px] font-extrabold leading-none tracking-[-0.03em] text-[#f5f5f5]">
-        family<b className="text-[#0095f6]">flix</b>
+        family<b className="text-[#8EE000]">flix</b>
       </span>
     </Link>
   );

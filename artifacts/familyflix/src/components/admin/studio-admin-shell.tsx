@@ -142,12 +142,12 @@ export function StudioAdminShell({ children }: { children: ReactNode }) {
           className="flex min-w-0 items-center gap-2.5"
           data-testid="link-studio-brand"
         >
-          <span className="inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gradient-to-br from-[#FF3B5C] to-[#00D2FF] p-[1.5px] shadow-[0_4px_16px_rgba(255,59,92,0.28)]">
+          <span className="inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#191919] ring-1 ring-white/15 shadow-[0_4px_16px_rgba(142,224,0,0.22)]">
             <img
-              src="/icon-192.png"
+              src="/icon-192.png?v=20261205"
               alt=""
               aria-hidden="true"
-              className="size-full rounded-[6.5px] bg-[#0B0D12] object-cover"
+              className="size-full object-cover"
             />
           </span>
           <div className="min-w-0 leading-tight">
