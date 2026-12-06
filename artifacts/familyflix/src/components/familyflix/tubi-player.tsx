@@ -171,7 +171,9 @@ export function TubiPlayer({
   const [adSponsorTagline, setAdSponsorTagline] = useState<string | null>(null);
   const [activeTrackingUrls, setActiveTrackingUrls] = useState<AdDecisionItem["trackingUrls"]>();
   const [hasFiredImpression, setHasFiredImpression] = useState(false);
-  const [adIsMuted, setAdIsMuted] = useState(true);
+  const [adIsMuted, setAdIsMuted] = useState(false);
+  const [adSoundBlockedByBrowser, setAdSoundBlockedByBrowser] = useState(false);
+  const userMutedAdRef = useRef(false);
   const adVideoRef = useRef<HTMLVideoElement>(null);
   const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>(() =>
     typeof window !== "undefined" ? window.location.origin : "https://familyflix.demuregram.org"
@@ -179,15 +181,49 @@ export function TubiPlayer({
   const [streamErrorDetail, setStreamErrorDetail] = useState<string | null>(null);
 
   useEffect(() => {
-    if (showingAd && adVideoRef.current) {
-      adVideoRef.current.play().catch(() => {
-        if (adVideoRef.current) {
-          adVideoRef.current.muted = true;
-          setAdIsMuted(true);
-          adVideoRef.current.play().catch(() => {});
-        }
-      });
+    const adVid = adVideoRef.current;
+    if (!showingAd || !adVid) return;
+
+    let cancelled = false;
+    const desiredMuted = userMutedAdRef.current;
+    adVid.muted = desiredMuted;
+    if (!desiredMuted) {
+      adVid.volume = 1;
     }
+    setAdIsMuted(desiredMuted);
+    setAdSoundBlockedByBrowser(false);
+
+    let cleanupUnlock: (() => void) | undefined;
+    adVid.play().catch(() => {
+      if (cancelled || !adVideoRef.current) return;
+      // Fallback only if browser blocks unmuted autoplay on direct URL load
+      adVideoRef.current.muted = true;
+      setAdIsMuted(true);
+      setAdSoundBlockedByBrowser(true);
+      adVideoRef.current.play().catch(() => {});
+
+      const unlockSoundOnGesture = () => {
+        if (userMutedAdRef.current || !adVideoRef.current) return;
+        adVideoRef.current.muted = false;
+        adVideoRef.current.volume = 1;
+        setAdIsMuted(false);
+        setAdSoundBlockedByBrowser(false);
+        adVideoRef.current.play().catch(() => {});
+        cleanupUnlock?.();
+      };
+
+      window.addEventListener("pointerdown", unlockSoundOnGesture, { capture: true, once: true });
+      window.addEventListener("keydown", unlockSoundOnGesture, { capture: true, once: true });
+      cleanupUnlock = () => {
+        window.removeEventListener("pointerdown", unlockSoundOnGesture, { capture: true });
+        window.removeEventListener("keydown", unlockSoundOnGesture, { capture: true });
+      };
+    });
+
+    return () => {
+      cancelled = true;
+      cleanupUnlock?.();
+    };
   }, [showingAd, vastMediaUrl, adPodIndex]);
 
   // Mid-roll commercial break cue points (Tubi AVOD)
@@ -1217,7 +1253,13 @@ export function TubiPlayer({
                   src={vastMediaUrl}
                   autoPlay
                   playsInline
+                  controlsList="nodownload noremoteplayback"
+                  disablePictureInPicture
                   muted={adIsMuted}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
                   onLoadedMetadata={(e) => {
                     const dur = e.currentTarget.duration;
                     if (Number.isFinite(dur) && dur > 0) {
@@ -1285,15 +1327,28 @@ export function TubiPlayer({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setAdIsMuted((prev) => {
-                        if (adVideoRef.current) adVideoRef.current.muted = !prev;
-                        return !prev;
-                      });
+                      const next = !adIsMuted;
+                      userMutedAdRef.current = next;
+                      setAdSoundBlockedByBrowser(false);
+                      if (adVideoRef.current) {
+                        adVideoRef.current.muted = next;
+                        if (!next) {
+                          adVideoRef.current.volume = volume > 0 ? volume : 1;
+                          adVideoRef.current.play().catch(() => {});
+                        }
+                      }
+                      setAdIsMuted(next);
                     }}
                     className="flex items-center gap-1.5 rounded-full bg-black/75 border border-white/20 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-black/90 transition shadow-lg"
                   >
                     {adIsMuted ? <VolumeX size={14} className="text-amber-400" /> : <Volume2 size={14} className="text-white" />}
-                    <span>{adIsMuted ? "Unmute Ad" : "Mute"}</span>
+                    <span>
+                      {adIsMuted
+                        ? adSoundBlockedByBrowser
+                          ? "Tap to Unmute Ad"
+                          : "Unmute Ad"
+                        : "Mute Ad"}
+                    </span>
                   </button>
                 ) : null}
               </div>
