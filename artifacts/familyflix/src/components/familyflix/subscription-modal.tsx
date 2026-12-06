@@ -354,29 +354,8 @@ export function SubscriptionModal() {
             </div>
           )}
 
-          {/* Perks Grid */}
-          <div className="mt-5 space-y-2">
-            {perks.map((p, idx) => (
-              <div
-                key={idx}
-                className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-2.5 transition hover:bg-white/[0.07]"
-              >
-                <div className="mt-0.5 grid size-8 place-items-center rounded-lg bg-white/10 shrink-0">
-                  {p.icon}
-                </div>
-                <div className="text-left">
-                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                    {p.title}
-                    {isSubscribed && <Check size={13} className="text-emerald-400" />}
-                  </div>
-                  <div className="text-[11px] text-white/60">{p.desc}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Payment Gateways & Actions */}
-          <div className="mt-6 space-y-3">
+          {/* Payment Gateways & Actions (Above the Fold) */}
+          <div className="mt-5 space-y-3">
             {checkoutError && (
               <div
                 className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200"
@@ -467,7 +446,7 @@ export function SubscriptionModal() {
                 )}
               </>
             ) : (
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center justify-between pt-1">
                 <button
                   type="button"
                   onClick={handleRefreshStatus}
@@ -486,6 +465,27 @@ export function SubscriptionModal() {
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Perks Grid */}
+          <div className="mt-5 space-y-2">
+            {perks.map((p, idx) => (
+              <div
+                key={idx}
+                className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-2.5 transition hover:bg-white/[0.07]"
+              >
+                <div className="mt-0.5 grid size-8 place-items-center rounded-lg bg-white/10 shrink-0">
+                  {p.icon}
+                </div>
+                <div className="text-left">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                    {p.title}
+                    {isSubscribed && <Check size={13} className="text-emerald-400" />}
+                  </div>
+                  <div className="text-[11px] text-white/60">{p.desc}</div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>
