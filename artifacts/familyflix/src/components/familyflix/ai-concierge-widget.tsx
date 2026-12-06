@@ -24,6 +24,13 @@ import {
 } from "lucide-react";
 import { BrandLogo } from "@/components/familyflix/logo";
 import { authClient } from "@/lib/auth-client";
+import {
+  attachPlaybackAudio,
+  claimPlaybackSlot,
+  getCurrentPlaybackGeneration,
+  releasePlaybackSlot,
+  stopAllAssistantAudio,
+} from "@/lib/voice-playback";
 import { cn } from "@/lib/utils";
 
 interface ChatMessage {
@@ -43,6 +50,25 @@ interface ChatMessage {
     monthlyAllowance?: number;
   } | null;
   timestamp: Date;
+}
+
+function appendDedupedMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+  if (incoming.id === "welcome-msg" && prev.some((m) => m.id === "welcome-msg")) {
+    return prev;
+  }
+  if (prev.some((m) => m.id === incoming.id)) {
+    return prev;
+  }
+  const last = prev[prev.length - 1];
+  if (
+    last &&
+    last.role === incoming.role &&
+    last.content === incoming.content &&
+    incoming.timestamp.getTime() - last.timestamp.getTime() < 4000
+  ) {
+    return prev;
+  }
+  return [...prev, incoming];
 }
 
 export function AiConciergeWidget() {
@@ -93,7 +119,16 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
-  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const sendingRef = useRef(false);
+  const msgSeqRef = useRef(0);
+  const spokenMessageIdsRef = useRef<Set<string>>(new Set());
+  const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  const handleSendMessageRef = useRef<((textToSend?: string, fromVoice?: boolean) => Promise<void>) | null>(null);
+
+  const nextMessageId = useCallback((prefix: string) => {
+    msgSeqRef.current += 1;
+    return `${prefix}-${Date.now()}-${msgSeqRef.current}`;
+  }, []);
 
   // Auto-scroll messages
   useEffect(() => {
@@ -120,26 +155,53 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
           data.assistant === "princeton"
             ? `Hey ${name}, I'm PRINCETON, your FamilyFlix concierge. Ready to help you discover great movies, launch playback, or answer account questions. Try saying "Play a comedy" or "Resume where I left off!"`
             : `Hello ${name}! I'm RAVEN, your personal streaming concierge. I can search over 23,000 titles, resume your movies, and manage your account. How can I assist you today?`;
-        return [
-          {
-            id: "welcome-msg",
-            role: "assistant",
-            content: welcome,
-            timestamp: new Date(),
-          },
-        ];
+        return appendDedupedMessage(prev, {
+          id: "welcome-msg",
+          role: "assistant",
+          content: welcome,
+          timestamp: new Date(),
+        });
       });
     } catch {}
   }, []);
 
   useEffect(() => {
+    stopAllAssistantAudio();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    sendingRef.current = false;
+    spokenMessageIdsRef.current.clear();
+    setConversationId(null);
+    setMessages([]);
+    setIsListening(false);
+    setIsSpeaking(false);
+    setIsLoading(false);
     loadAccountStatus();
   }, [loadAccountStatus, session?.user?.id]);
+
+  // Cleanup active speech recognition & audio playback on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+        recognitionRef.current = null;
+      }
+      stopAllAssistantAudio();
+    };
+  }, []);
 
   // Save Assistant Preferences
   const savePreferences = async (newAssistant: "raven" | "princeton", newVoiceEnabled: boolean) => {
     setAssistant(newAssistant);
     setVoiceActivation(newVoiceEnabled);
+    stopAllAssistantAudio();
+    setIsSpeaking(false);
     if (!isAuthenticated) return;
     try {
       await fetch("/api/v1/ai-concierge/preferences", {
@@ -153,63 +215,35 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
     } catch {}
   };
 
-  // Stop any active speech synthesis or audio
+  // Stop any active speech synthesis or audio across all components
   const stopSpeech = useCallback(() => {
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-    if (audioElementRef.current) {
-      audioElementRef.current.pause();
-      audioElementRef.current.currentTime = 0;
-    }
+    stopAllAssistantAudio();
     setIsSpeaking(false);
   }, []);
 
-  // Text-To-Speech Output with interruption support
+  // Text-To-Speech Output with strict single-speaker mutex and async abort safety
   const speakText = useCallback(
-    async (text: string, currentAssistant: "raven" | "princeton") => {
+    async (text: string, currentAssistant: "raven" | "princeton", messageId?: string) => {
       if (audioMuted) return;
-      stopSpeech();
+      if (messageId && spokenMessageIdsRef.current.has(messageId)) return;
 
       // Clean speech text
       const clean = text.replace(/[*_#`~[\]()]/g, "").trim();
       if (!clean) return;
 
-      // Primary: High-fidelity natural voice via API
-      try {
-        const res = await fetch("/api/v1/ai-concierge/tts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: clean, assistant: currentAssistant }),
-        });
+      if (messageId) {
+        spokenMessageIdsRef.current.add(messageId);
+      }
 
-        if (res.ok) {
-          const blob = await res.blob();
-          const audioUrl = URL.createObjectURL(blob);
-          const audio = new Audio(audioUrl);
-          audioElementRef.current = audio;
-          setIsSpeaking(true);
+      const { generation, signal } = claimPlaybackSlot(() => setIsSpeaking(false));
 
-          audio.onended = () => {
-            setIsSpeaking(false);
-            URL.revokeObjectURL(audioUrl);
-          };
-          audio.onerror = () => {
-            setIsSpeaking(false);
-            URL.revokeObjectURL(audioUrl);
-          };
-          await audio.play();
-          return;
-        }
-      } catch {}
-
-      // Fallback: Modern Web Speech Synthesis API
-      if ("speechSynthesis" in window) {
+      const speakFallback = () => {
+        if (generation !== getCurrentPlaybackGeneration()) return;
+        if (!("speechSynthesis" in window)) return;
         const utterance = new SpeechSynthesisUtterance(clean);
         utterance.rate = 1.0;
         utterance.pitch = currentAssistant === "raven" ? 1.05 : 0.95;
 
-        // Pick distinct high quality voice
         const voices = window.speechSynthesis.getVoices();
         if (currentAssistant === "raven") {
           const female = voices.find((v) => /female|jenny|samantha|zira|karen/i.test(v.name) && v.lang.startsWith("en"));
@@ -219,31 +253,84 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
           if (male) utterance.voice = male;
         }
 
-        utterance.onstart = () => setIsSpeaking(true);
-        utterance.onend = () => setIsSpeaking(false);
-        utterance.onerror = () => setIsSpeaking(false);
+        const finish = () => {
+          if (generation === getCurrentPlaybackGeneration()) {
+            releasePlaybackSlot(generation);
+            setIsSpeaking(false);
+          }
+        };
+
+        utterance.onstart = () => {
+          if (generation === getCurrentPlaybackGeneration()) {
+            setIsSpeaking(true);
+          }
+        };
+        utterance.onend = finish;
+        utterance.onerror = finish;
         window.speechSynthesis.speak(utterance);
+      };
+
+      // Primary: High-fidelity natural voice via API
+      try {
+        const res = await fetch("/api/v1/ai-concierge/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: clean, assistant: currentAssistant }),
+          signal,
+        });
+
+        if (generation !== getCurrentPlaybackGeneration()) return;
+
+        if (res.ok) {
+          const blob = await res.blob();
+          if (generation !== getCurrentPlaybackGeneration()) return;
+
+          const audioUrl = URL.createObjectURL(blob);
+          const audio = new Audio(audioUrl);
+          if (!attachPlaybackAudio(generation, audio, audioUrl)) return;
+
+          setIsSpeaking(true);
+
+          const finish = () => {
+            if (generation === getCurrentPlaybackGeneration()) {
+              releasePlaybackSlot(generation);
+              setIsSpeaking(false);
+            }
+          };
+
+          audio.onended = finish;
+          audio.onerror = finish;
+          await audio.play();
+          return;
+        }
+      } catch (err: any) {
+        if (err?.name === "AbortError" || generation !== getCurrentPlaybackGeneration()) {
+          return;
+        }
       }
+
+      speakFallback();
     },
-    [audioMuted, stopSpeech]
+    [audioMuted]
   );
 
   // Send message to AI Concierge API
   const handleSendMessage = async (textToSend?: string, fromVoice = false) => {
     const query = (textToSend || input).trim();
-    if (!query || isLoading) return;
+    if (!query || sendingRef.current) return;
 
+    sendingRef.current = true;
     stopSpeech();
     setInput("");
     setIsLoading(true);
 
     const userMessage: ChatMessage = {
-      id: "usr-" + Date.now(),
+      id: nextMessageId("usr"),
       role: "user",
       content: query,
       timestamp: new Date(),
     };
-    setMessages((prev) => [...prev, userMessage]);
+    setMessages((prev) => appendDedupedMessage(prev, userMessage));
 
     try {
       const res = await fetch("/api/v1/ai-concierge/chat", {
@@ -262,16 +349,15 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
       if (res.status === 402 || data.error === "credits_exhausted") {
         setShowUpgradeModal(true);
         const errorMsg: ChatMessage = {
-          id: "asst-" + Date.now(),
+          id: nextMessageId("asst"),
           role: "assistant",
           content:
             "Your available AI credits have been exhausted. Please upgrade your plan or top up credits to continue using RAVEN and PRINCETON.",
           action: { type: "credits_exhausted", balance: 0 },
           timestamp: new Date(),
         };
-        setMessages((prev) => [...prev, errorMsg]);
-        speakText(errorMsg.content, assistant);
-        setIsLoading(false);
+        setMessages((prev) => appendDedupedMessage(prev, errorMsg));
+        speakText(errorMsg.content, assistant, errorMsg.id);
         return;
       }
 
@@ -284,33 +370,42 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
       }
 
       const botMessage: ChatMessage = {
-        id: "asst-" + Date.now(),
+        id: nextMessageId("asst"),
         role: "assistant",
         content: data.response || "I'm here to help with your FamilyFlix stream.",
         action: data.action,
         timestamp: new Date(),
       };
 
-      setMessages((prev) => [...prev, botMessage]);
-      speakText(botMessage.content, data.assistant || assistant);
+      setMessages((prev) => appendDedupedMessage(prev, botMessage));
+      speakText(botMessage.content, data.assistant || assistant, botMessage.id);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: "err-" + Date.now(),
+      setMessages((prev) =>
+        appendDedupedMessage(prev, {
+          id: nextMessageId("err"),
           role: "assistant",
           content: "I ran into a temporary connection issue. Please try again in a moment.",
           timestamp: new Date(),
-        },
-      ]);
+        })
+      );
     } finally {
+      sendingRef.current = false;
       setIsLoading(false);
     }
   };
 
+  handleSendMessageRef.current = handleSendMessage;
+
   // Speech Recognition & Wake Word ("Hi RAVEN" / "Hi PRINCETON")
   const startListening = () => {
     stopSpeech();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {}
+      recognitionRef.current = null;
+    }
+
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
       alert("Speech recognition is not supported in this browser. Please use the text input control.");
@@ -324,17 +419,36 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
       recognition.lang = "en-US";
 
       recognition.onstart = () => setIsListening(true);
-      recognition.onend = () => setIsListening(false);
-      recognition.onerror = () => setIsListening(false);
+      recognition.onend = () => {
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+        }
+        setIsListening(false);
+      };
+      recognition.onerror = () => {
+        if (recognitionRef.current === recognition) {
+          recognitionRef.current = null;
+        }
+        setIsListening(false);
+      };
 
       recognition.onresult = (event: any) => {
-        const transcript = event.results[0]?.[0]?.transcript?.trim();
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
         if (transcript) {
+          const now = Date.now();
+          if (
+            lastTranscriptRef.current.text === transcript &&
+            now - lastTranscriptRef.current.at < 2000
+          ) {
+            return;
+          }
+          lastTranscriptRef.current = { text: transcript, at: now };
+
           // If wake phrase spoken, open window
           if (/^(hi|hey)\s+(raven|princeton)/i.test(transcript)) {
             setIsOpen(true);
           }
-          handleSendMessage(transcript, true);
+          handleSendMessageRef.current?.(transcript, true);
         }
       };
 
@@ -347,7 +461,9 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
 
   const stopListening = () => {
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.stop();
+      } catch {}
       recognitionRef.current = null;
     }
     setIsListening(false);
@@ -370,13 +486,13 @@ function AiConciergeInner({ navigate }: { navigate: (path: string) => void }) {
         setCredits((prev) => ({ ...prev, balance: data.balance }));
         setShowUpgradeModal(false);
         const topupMsg: ChatMessage = {
-          id: "topup-" + Date.now(),
+          id: nextMessageId("topup"),
           role: "assistant",
           content: `Success! I have added ${amount} AI credits to your account. Your new balance is ${data.balance} credits.`,
           timestamp: new Date(),
         };
-        setMessages((prev) => [...prev, topupMsg]);
-        speakText(topupMsg.content, assistant);
+        setMessages((prev) => appendDedupedMessage(prev, topupMsg));
+        speakText(topupMsg.content, assistant, topupMsg.id);
       }
     } catch {}
   };

@@ -398,6 +398,7 @@
     "artifacts/familyflix/src/lib/utils.ts",
     "artifacts/familyflix/src/lib/video/cloudflare.ts",
     "artifacts/familyflix/src/lib/video/tmdb.ts",
+    "artifacts/familyflix/src/lib/voice-playback.ts",
     "artifacts/familyflix/src/main.tsx",
     "artifacts/familyflix/tailwind.config.ts",
     "artifacts/familyflix/tsconfig.json",

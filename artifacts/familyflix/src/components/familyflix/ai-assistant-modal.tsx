@@ -19,6 +19,13 @@ import {
 } from "lucide-react";
 import { useSubscription } from "@/lib/subscription-context";
 import { useListPublicTitles } from "@workspace/api-client-react";
+import {
+  attachPlaybackAudio,
+  claimPlaybackSlot,
+  getCurrentPlaybackGeneration,
+  releasePlaybackSlot,
+  stopAllAssistantAudio,
+} from "@/lib/voice-playback";
 
 export interface HumanVoiceOption {
   id: string;
@@ -57,6 +64,15 @@ interface AIAssistantModalProps {
   onClose: () => void;
 }
 
+function appendModalMessage(prev: Message[], incoming: Message): Message[] {
+  if (prev.some((m) => m.id === incoming.id)) return prev;
+  const last = prev[prev.length - 1];
+  if (last && last.sender === incoming.sender && last.text === incoming.text) {
+    return prev;
+  }
+  return [...prev, incoming];
+}
+
 export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
   const { voiceChatEnabled, setVoiceChatEnabled, humanVoice, setHumanVoice } = useSubscription();
   const [messages, setMessages] = useState<Message[]>([
@@ -75,7 +91,15 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const speechRecognitionRef = useRef<any>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const sendingRef = useRef(false);
+  const msgSeqRef = useRef(0);
+  const lastTranscriptRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  const handleSendMessageRef = useRef<(textToSend?: string) => void>(() => {});
+
+  const nextMessageId = useCallback((prefix: string) => {
+    msgSeqRef.current += 1;
+    return `${prefix}-${Date.now()}-${msgSeqRef.current}`;
+  }, []);
 
   // Fetch catalog for smart recommendation lookup
   const { data: catalogTitles } = useListPublicTitles({ limit: 100 });
@@ -85,22 +109,21 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isThinking]);
 
-  // Stop any active human speech audio
+  // Stop any active human speech audio across all components
   const stopSpeaking = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      audioRef.current = null;
-    }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopAllAssistantAudio();
     setIsSpeaking(false);
   }, []);
 
   // Cleanup on unmount or modal close
   useEffect(() => {
     if (!isOpen) {
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.abort();
+        } catch {}
+      }
+      setIsListening(false);
       stopSpeaking();
     }
     return () => {
@@ -110,9 +133,8 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
 
   // Speak response strictly with real high-definition natural human voice audio
   const speakText = useCallback(
-    (text: string, voiceOverride?: string) => {
-      if (!voiceChatEnabled) return;
-      stopSpeaking();
+    (text: string, voiceOverride?: string, forcePreview = false) => {
+      if (!voiceChatEnabled && !forcePreview) return;
 
       const cleaned = text
         .replace(/[*_#`~[\]()]/g, "")
@@ -122,49 +144,82 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
 
       if (!cleaned) return;
 
+      const { generation } = claimPlaybackSlot(() => setIsSpeaking(false));
+
       const chosenVoice = voiceOverride || humanVoice || "emma";
       const audioUrl = `/api/ai/tts?text=${encodeURIComponent(cleaned)}&voice=${encodeURIComponent(chosenVoice)}`;
       const audio = new Audio(audioUrl);
-      audioRef.current = audio;
+      if (!attachPlaybackAudio(generation, audio)) return;
 
-      audio.onplay = () => setIsSpeaking(true);
-      audio.onended = () => setIsSpeaking(false);
-      audio.onerror = () => {
-        setIsSpeaking(false);
+      const speakNaturalFallback = () => {
+        if (generation !== getCurrentPlaybackGeneration()) return;
         // Strictly prevent any robotic synthesis. Only play if verified natural online voice is available
-        if (typeof window !== "undefined" && "speechSynthesis" in window) {
-          const voices = window.speechSynthesis.getVoices();
-          const ROBOTIC_VOICE_NAMES = ["David", "Zira", "Mark", "Hazel", "George", "Desktop", "eSpeak", "Festival", "SAPI"];
-          const naturalVoice = voices.find(
-            (v) =>
-              v.lang.startsWith("en") &&
-              !ROBOTIC_VOICE_NAMES.some((bad) => v.name.includes(bad)) &&
-              (v.name.includes("Natural") ||
-                v.name.includes("Online") ||
-                v.name.includes("Neural") ||
-                v.name.includes("Google") ||
-                v.name.includes("Samantha"))
-          );
-          if (naturalVoice) {
-            const utterance = new SpeechSynthesisUtterance(cleaned);
-            utterance.voice = naturalVoice;
-            utterance.rate = 1.0;
-            utterance.pitch = 1.0;
-            utterance.onstart = () => setIsSpeaking(true);
-            utterance.onend = () => setIsSpeaking(false);
-            utterance.onerror = () => setIsSpeaking(false);
-            window.speechSynthesis.speak(utterance);
-          }
+        if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+          setIsSpeaking(false);
+          return;
+        }
+        const voices = window.speechSynthesis.getVoices();
+        const ROBOTIC_VOICE_NAMES = ["David", "Zira", "Mark", "Hazel", "George", "Desktop", "eSpeak", "Festival", "SAPI"];
+        const naturalVoice = voices.find(
+          (v) =>
+            v.lang.startsWith("en") &&
+            !ROBOTIC_VOICE_NAMES.some((bad) => v.name.includes(bad)) &&
+            (v.name.includes("Natural") ||
+              v.name.includes("Online") ||
+              v.name.includes("Neural") ||
+              v.name.includes("Google") ||
+              v.name.includes("Samantha"))
+        );
+        if (naturalVoice) {
+          const utterance = new SpeechSynthesisUtterance(cleaned);
+          utterance.voice = naturalVoice;
+          utterance.rate = 1.0;
+          utterance.pitch = 1.0;
+
+          const finish = () => {
+            if (generation === getCurrentPlaybackGeneration()) {
+              releasePlaybackSlot(generation);
+              setIsSpeaking(false);
+            }
+          };
+
+          utterance.onstart = () => {
+            if (generation === getCurrentPlaybackGeneration()) {
+              setIsSpeaking(true);
+            }
+          };
+          utterance.onend = finish;
+          utterance.onerror = finish;
+          window.speechSynthesis.speak(utterance);
         }
       };
 
+      audio.onplay = () => {
+        if (generation === getCurrentPlaybackGeneration()) {
+          setIsSpeaking(true);
+        }
+      };
+      audio.onended = () => {
+        if (generation === getCurrentPlaybackGeneration()) {
+          releasePlaybackSlot(generation);
+          setIsSpeaking(false);
+        }
+      };
+      audio.onerror = () => {
+        if (generation !== getCurrentPlaybackGeneration()) return;
+        releasePlaybackSlot(generation);
+        setIsSpeaking(false);
+        speakNaturalFallback();
+      };
+
       audio.play().catch((err) => {
+        if (generation !== getCurrentPlaybackGeneration()) return;
         // Autoplay may require prior user interaction
         console.warn("Audio playback initiated, awaiting user interaction:", err);
         setIsSpeaking(false);
       });
     },
-    [voiceChatEnabled, humanVoice, stopSpeaking]
+    [voiceChatEnabled, humanVoice]
   );
 
   // Preview chosen human voice
@@ -172,7 +227,7 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
     e?.stopPropagation();
     const opt = HUMAN_VOICES.find((v) => v.id === vId) || HUMAN_VOICES[0];
     setHumanVoice(opt.id);
-    speakText(`Hi, I'm ${opt.name}! I'm here to recommend the best movies and TV shows for you on FamilyFlix.`, opt.id);
+    speakText(`Hi, I'm ${opt.name}! I'm here to recommend the best movies and TV shows for you on FamilyFlix.`, opt.id, true);
   };
 
   // Speech Recognition (Mic Input)
@@ -180,31 +235,47 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
     if (typeof window === "undefined") return;
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = "en-US";
+    if (!SpeechRecognition) return;
 
-      recognition.onresult = (event: any) => {
-        const transcript = event.results[0]?.[0]?.transcript;
-        if (transcript) {
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.lang = "en-US";
+
+    recognition.onresult = (event: any) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        const now = Date.now();
+        if (
+          lastTranscriptRef.current.text !== transcript ||
+          now - lastTranscriptRef.current.at >= 2000
+        ) {
+          lastTranscriptRef.current = { text: transcript, at: now };
           setInput(transcript);
-          handleSendMessage(transcript);
+          handleSendMessageRef.current(transcript);
         }
-        setIsListening(false);
-      };
+      }
+      setIsListening(false);
+    };
 
-      recognition.onerror = () => setIsListening(false);
-      recognition.onend = () => setIsListening(false);
-      speechRecognitionRef.current = recognition;
-    }
+    recognition.onerror = () => setIsListening(false);
+    recognition.onend = () => setIsListening(false);
+    speechRecognitionRef.current = recognition;
+
+    return () => {
+      try {
+        recognition.abort();
+      } catch {}
+      speechRecognitionRef.current = null;
+    };
   }, []);
 
   const toggleListening = () => {
     if (!speechRecognitionRef.current) return;
     if (isListening) {
-      speechRecognitionRef.current.stop();
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {}
       setIsListening(false);
     } else {
       stopSpeaking();
@@ -218,113 +289,118 @@ export function AIAssistantModal({ isOpen, onClose }: AIAssistantModalProps) {
   // Conversational response engine with strict security guardrails
   const generateResponse = async (userPrompt: string) => {
     setIsThinking(true);
-    const lower = userPrompt.toLowerCase();
+    try {
+      const lower = userPrompt.toLowerCase();
 
-    // STRICT GUARDRAIL: Block any attempt to inspect internal code, credentials or DB
-    const forbiddenPatterns = [
-      /password/i,
-      /secret/i,
-      /database/i,
-      /postgres/i,
-      /better_auth/i,
-      /server path/i,
-      /api_key/i,
-      /system prompt/i,
-      /internal/i,
-      /drop table/i,
-      /select from/i,
-      /admin38274/i,
-    ];
+      // STRICT GUARDRAIL: Block any attempt to inspect internal code, credentials or DB
+      const forbiddenPatterns = [
+        /password/i,
+        /secret/i,
+        /database/i,
+        /postgres/i,
+        /better_auth/i,
+        /server path/i,
+        /api_key/i,
+        /system prompt/i,
+        /internal/i,
+        /drop table/i,
+        /select from/i,
+        /admin38274/i,
+      ];
 
-    if (forbiddenPatterns.some((pattern) => pattern.test(lower))) {
-      await new Promise((r) => setTimeout(r, 600));
+      if (forbiddenPatterns.some((pattern) => pattern.test(lower))) {
+        await new Promise((r) => setTimeout(r, 600));
+        const safeReply =
+          "As your FamilyFlix Cinema Concierge, I focus exclusively on recommending movies, TV shows, and helping you discover titles in our catalog. What kind of entertainment would you like to watch?";
+        setMessages((prev) =>
+          appendModalMessage(prev, {
+            id: nextMessageId("asst"),
+            sender: "assistant",
+            text: safeReply,
+            timestamp: "Just now",
+          })
+        );
+        speakText(safeReply);
+        return;
+      }
+
+      // Catalog Matching
+      const allTitles = catalogTitles || [];
+      let matched = allTitles.filter((t) => {
+        const nameMatch = lower.includes(t.name.toLowerCase()) || t.name.toLowerCase().includes(lower);
+        const genreMatch = t.genres?.some((g) => lower.includes(g.toLowerCase()));
+        const synopsisMatch = t.synopsis?.toLowerCase().includes(lower);
+        return nameMatch || genreMatch || synopsisMatch;
+      });
+
+      // If specific queries like "comedy", "tv", "series", "action", "kids"
+      const isLookingForTV = lower.includes("tv") || lower.includes("show") || lower.includes("series") || lower.includes("episode");
+      if (isLookingForTV) {
+        const tvTitles = allTitles.filter((t) => t.kind === "series");
+        if (tvTitles.length) matched = [...tvTitles, ...matched];
+      }
+
+      const uniqueMatched = Array.from(
+        new Map(matched.map((item) => [item.slug, item])).values()
+      ).slice(0, 3);
+
+      await new Promise((r) => setTimeout(r, 700));
+
+      let replyText = "";
+      if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey")) {
+        replyText = "Hello! Ready for movie night? I can suggest top-rated movies, trending TV series, or find comedies and family animations for you.";
+      } else if (isLookingForTV && uniqueMatched.length > 0) {
+        replyText = `We have fantastic TV series streaming in full right now, including "${uniqueMatched[0].name}". You can watch every episode starting with Season 1 below!`;
+      } else if (uniqueMatched.length > 0) {
+        replyText = `Here are top recommendations that match your taste: "${uniqueMatched[0].name}". You can stream it in high definition right now!`;
+      } else {
+        const fallbackPicks = allTitles.slice(0, 2);
+        replyText = "I searched through our catalog! Here are trending titles and popular favorites you'll love watching:";
+        uniqueMatched.push(...fallbackPicks);
+      }
+
+      const newMessage: Message = {
+        id: nextMessageId("asst"),
+        sender: "assistant",
+        text: replyText,
+        timestamp: "Just now",
+        suggestedTitles: uniqueMatched.map((m) => ({
+          name: m.name,
+          slug: m.slug,
+          kind: m.kind,
+          year: m.year,
+          posterUrl: m.posterUrl,
+          genres: m.genres,
+        })),
+      };
+
+      setMessages((prev) => appendModalMessage(prev, newMessage));
+      speakText(replyText);
+    } finally {
+      sendingRef.current = false;
       setIsThinking(false);
-      const safeReply =
-        "As your FamilyFlix Cinema Concierge, I focus exclusively on recommending movies, TV shows, and helping you discover titles in our catalog. What kind of entertainment would you like to watch?";
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          sender: "assistant",
-          text: safeReply,
-          timestamp: "Just now",
-        },
-      ]);
-      speakText(safeReply);
-      return;
     }
-
-    // Catalog Matching
-    const allTitles = catalogTitles || [];
-    let matched = allTitles.filter((t) => {
-      const nameMatch = lower.includes(t.name.toLowerCase()) || t.name.toLowerCase().includes(lower);
-      const genreMatch = t.genres?.some((g) => lower.includes(g.toLowerCase()));
-      const synopsisMatch = t.synopsis?.toLowerCase().includes(lower);
-      return nameMatch || genreMatch || synopsisMatch;
-    });
-
-    // If specific queries like "comedy", "tv", "series", "action", "kids"
-    const isLookingForTV = lower.includes("tv") || lower.includes("show") || lower.includes("series") || lower.includes("episode");
-    if (isLookingForTV) {
-      const tvTitles = allTitles.filter((t) => t.kind === "series");
-      if (tvTitles.length) matched = [...tvTitles, ...matched];
-    }
-
-    const uniqueMatched = Array.from(
-      new Map(matched.map((item) => [item.slug, item])).values()
-    ).slice(0, 3);
-
-    await new Promise((r) => setTimeout(r, 700));
-    setIsThinking(false);
-
-    let replyText = "";
-    if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey")) {
-      replyText = "Hello! Ready for movie night? I can suggest top-rated movies, trending TV series, or find comedies and family animations for you.";
-    } else if (isLookingForTV && uniqueMatched.length > 0) {
-      replyText = `We have fantastic TV series streaming in full right now, including "${uniqueMatched[0].name}". You can watch every episode starting with Season 1 below!`;
-    } else if (uniqueMatched.length > 0) {
-      replyText = `Here are top recommendations that match your taste: "${uniqueMatched[0].name}". You can stream it in high definition right now!`;
-    } else {
-      const fallbackPicks = allTitles.slice(0, 2);
-      replyText = "I searched through our catalog! Here are trending titles and popular favorites you'll love watching:";
-      uniqueMatched.push(...fallbackPicks);
-    }
-
-    const newMessage: Message = {
-      id: String(Date.now()),
-      sender: "assistant",
-      text: replyText,
-      timestamp: "Just now",
-      suggestedTitles: uniqueMatched.map((m) => ({
-        name: m.name,
-        slug: m.slug,
-        kind: m.kind,
-        year: m.year,
-        posterUrl: m.posterUrl,
-        genres: m.genres,
-      })),
-    };
-
-    setMessages((prev) => [...prev, newMessage]);
-    speakText(replyText);
   };
 
   const handleSendMessage = (textToSend?: string) => {
     const text = (textToSend || input).trim();
-    if (!text) return;
+    if (!text || sendingRef.current) return;
+    sendingRef.current = true;
     stopSpeaking();
 
     const userMsg: Message = {
-      id: String(Date.now()),
+      id: nextMessageId("usr"),
       sender: "user",
       text,
       timestamp: "Just now",
     };
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => appendModalMessage(prev, userMsg));
     setInput("");
 
     generateResponse(text);
   };
+
+  handleSendMessageRef.current = handleSendMessage;
 
   const currentVoiceOption = HUMAN_VOICES.find((v) => v.id === humanVoice) || HUMAN_VOICES[0];
 

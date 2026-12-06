@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useEffect } from "react";
 import { Link } from "wouter";
 import {
   User,
@@ -27,6 +27,13 @@ import { AvatarPickerModal } from "@/components/familyflix/avatar-picker-modal";
 import { HUMAN_VOICES } from "./ai-assistant-modal";
 import { clearAllWatchProgress } from "@/components/familyflix/continue-watching-row";
 import { getUserScopeId, resetSessionClientState } from "@/lib/user-scope";
+import {
+  attachPlaybackAudio,
+  claimPlaybackSlot,
+  getCurrentPlaybackGeneration,
+  releasePlaybackSlot,
+  stopAllAssistantAudio,
+} from "@/lib/voice-playback";
 import { cn } from "@/lib/utils";
 
 export function AccountSettingsPage() {
@@ -48,23 +55,46 @@ export function AccountSettingsPage() {
   } = useSubscription();
 
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
 
+  useEffect(() => {
+    return () => {
+      stopAllAssistantAudio();
+    };
+  }, []);
+
   const handlePreviewVoice = (voiceId: string, name: string) => {
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      previewAudioRef.current = null;
-    }
     setHumanVoice(voiceId);
+
+    // Toggle off cleanly if clicking the currently playing voice preview
+    if (playingVoiceId === voiceId) {
+      stopAllAssistantAudio();
+      setPlayingVoiceId(null);
+      return;
+    }
+
+    const { generation } = claimPlaybackSlot(() => {
+      setPlayingVoiceId(null);
+    });
     setPlayingVoiceId(voiceId);
 
     const text = `Hi, I'm ${name}! Ready to explore the best movies on FamilyFlix with you.`;
     const audio = new Audio(`/api/ai/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`);
-    previewAudioRef.current = audio;
-    audio.onended = () => setPlayingVoiceId(null);
-    audio.onerror = () => setPlayingVoiceId(null);
-    audio.play().catch(() => setPlayingVoiceId(null));
+    if (!attachPlaybackAudio(generation, audio)) {
+      setPlayingVoiceId(null);
+      return;
+    }
+
+    const finish = () => {
+      if (generation === getCurrentPlaybackGeneration()) {
+        releasePlaybackSlot(generation);
+        setPlayingVoiceId(null);
+      }
+    };
+
+    audio.onended = finish;
+    audio.onerror = finish;
+    audio.play().catch(finish);
   };
 
   // Settings tab: "profiles" | "vip" | "downloads" | "security" | "history" | "privacy"
