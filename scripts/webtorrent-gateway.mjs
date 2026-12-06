@@ -35,8 +35,9 @@ const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || "0.0.0.0";
 const GATEWAY_TOKEN = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim() || "";
 const CACHE_DIR = process.env.TORRENT_CACHE_DIR || path.join(os.tmpdir(), "familyflix-gateway-torrents");
-const MAX_ACTIVE_TORRENTS = Math.max(8, Number(process.env.MAX_ACTIVE_TORRENTS || 20));
-const IDLE_EVICT_MS = Math.max(60_000, Number(process.env.TORRENT_IDLE_EVICT_MS || 10 * 60_000));
+const META_DIR = path.join(CACHE_DIR, "_meta");
+const MAX_ACTIVE_TORRENTS = Math.max(8, Number(process.env.MAX_ACTIVE_TORRENTS || 24));
+const IDLE_EVICT_MS = Math.max(60_000, Number(process.env.TORRENT_IDLE_EVICT_MS || 12 * 60_000));
 const METADATA_TIMEOUT_MS = Math.max(15_000, Number(process.env.TORRENT_METADATA_TIMEOUT_MS || 30_000));
 const FIRST_CHUNK_TIMEOUT_MS = Math.max(15_000, Number(process.env.TORRENT_FIRST_CHUNK_TIMEOUT_MS || 35_000));
 
@@ -60,7 +61,7 @@ const TRACKERS = [
 ];
 
 const client = new WebTorrent({
-  maxConns: 450,
+  maxConns: 350,
   dht: true,
   lsd: true,
   natPmp: true,
@@ -102,7 +103,7 @@ function evictIdleTorrents(forceKeepBelow = MAX_ACTIVE_TORRENTS) {
     const overCap = client.torrents.length >= forceKeepBelow;
     if (!expired && !overCap) break;
     try {
-      client.remove(entry.hash, { destroyStore: false }, () => {});
+      client.remove(entry.hash, { destroyStore: true }, () => {});
       torrentActivity.delete(entry.hash);
       evictedTorrentsCount += 1;
     } catch {}
@@ -183,7 +184,7 @@ function waitForExistingTorrent(existing, hashLower) {
       const act = torrentActivity.get(hashLower);
       if ((existing.files?.length || 0) === 0 && (existing.numPeers || 0) === 0 && (!act || act.activeStreams === 0)) {
         try {
-          client.remove(hashLower, { destroyStore: false }, () => {});
+          client.remove(hashLower, { destroyStore: true }, () => {});
           torrentActivity.delete(hashLower);
         } catch {}
       }
@@ -213,14 +214,17 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
 
   const p = (async () => {
     await mkdir(CACHE_DIR, { recursive: true });
+    await mkdir(META_DIR, { recursive: true });
+    const metaUpper = path.join(META_DIR, `${infoHash.toUpperCase()}.torrent`);
     const cachedUpper = path.join(CACHE_DIR, `${infoHash.toUpperCase()}.torrent`);
     const cachedLower = path.join(CACHE_DIR, `${hashLower}.torrent`);
     let torrentBuf = null;
     try {
-      if (fs.existsSync(cachedUpper)) {
-        torrentBuf = fs.readFileSync(cachedUpper);
-      } else if (fs.existsSync(cachedLower)) {
-        torrentBuf = fs.readFileSync(cachedLower);
+      for (const candidatePath of [metaUpper, cachedUpper, cachedLower]) {
+        if (fs.existsSync(candidatePath)) {
+          torrentBuf = fs.readFileSync(candidatePath);
+          break;
+        }
       }
     } catch {}
 
@@ -234,7 +238,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
           const ab = await res.arrayBuffer();
           if (ab.byteLength > 100) {
             torrentBuf = Buffer.from(ab);
-            fs.writeFileSync(cachedUpper, torrentBuf);
+            fs.writeFileSync(metaUpper, torrentBuf);
           }
         }
       } catch {}
@@ -249,7 +253,7 @@ async function getOrAddTorrent(infoHash, sourceUrl) {
             const stuck = client.torrents.find((t) => t.infoHash.toLowerCase() === hashLower);
             const act = torrentActivity.get(hashLower);
             if (stuck && (stuck.files?.length || 0) === 0 && (stuck.numPeers || 0) === 0 && (!act || act.activeStreams === 0)) {
-              client.remove(hashLower, { destroyStore: false }, () => {});
+              client.remove(hashLower, { destroyStore: true }, () => {});
               torrentActivity.delete(hashLower);
             }
           } catch {}

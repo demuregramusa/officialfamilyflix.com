@@ -301,7 +301,7 @@ export function TubiPlayer({
     fetch("/api/site-config")
       .then((r) => (r.ok ? r.json() : null))
       .then((cfg) => {
-        if (cfg?.webtorrentGatewayUrl) {
+        if (cfg?.webtorrentGatewayUrl && !/127\.0\.0\.1|localhost/i.test(String(cfg.webtorrentGatewayUrl))) {
           setGatewayOriginUrl(String(cfg.webtorrentGatewayUrl));
         }
       })
@@ -987,6 +987,14 @@ export function TubiPlayer({
     };
     let retryCount = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let resumeOnRetrySec = 0;
+    const origOnLoadedForRetry = () => {
+      if (resumeOnRetrySec > 2 && video.duration && Number.isFinite(video.duration)) {
+        const target = Math.min(resumeOnRetrySec, Math.max(0, video.duration - 1));
+        resumeOnRetrySec = 0;
+        try { video.currentTime = target; } catch {}
+      }
+    };
     const reportPlaybackError = () => {
       setHasError(true);
       setIsBuffering(false);
@@ -1007,6 +1015,8 @@ export function TubiPlayer({
       if (showingAdRef.current) return;
       if (retryCount < 3) {
         retryCount += 1;
+        const cur = videoRef.current?.currentTime || 0;
+        if (cur > 2) resumeOnRetrySec = cur;
         const delayMs = retryCount === 1 ? 2500 : retryCount === 2 ? 5000 : 8000;
         setHasError(false);
         setIsBuffering(true);
@@ -1030,6 +1040,7 @@ export function TubiPlayer({
 
     video.addEventListener("timeupdate", onTime);
     video.addEventListener("loadedmetadata", onLoadedMetadata);
+    video.addEventListener("loadedmetadata", origOnLoadedForRetry);
     video.addEventListener("canplay", onCanPlay);
     video.addEventListener("waiting", onWaiting);
     video.addEventListener("playing", onPlaying);
@@ -1041,6 +1052,7 @@ export function TubiPlayer({
       if (retryTimer) clearTimeout(retryTimer);
       video.removeEventListener("timeupdate", onTime);
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
+      video.removeEventListener("loadedmetadata", origOnLoadedForRetry);
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("waiting", onWaiting);
       video.removeEventListener("playing", onPlaying);
@@ -1050,7 +1062,7 @@ export function TubiPlayer({
     };
   }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url, fetchCuePoints, requestAdBreak, effectiveSlug, episodeId]);
 
-  // Allow enough time (45s) for cold BitTorrent peers to verify & flush first piece before surfacing error
+  // Allow enough time (60s across cold peers + auto-retries) before surfacing error
   useEffect(() => {
     if (!isBuffering || showingAd || hasError) return;
     const stallTimer = setTimeout(() => {
@@ -1071,7 +1083,7 @@ export function TubiPlayer({
             .catch(() => {});
         }
       }
-    }, 45_000);
+    }, 60_000);
     return () => clearTimeout(stallTimer);
   }, [isBuffering, showingAd, hasError, playback?.url]);
 
@@ -1552,13 +1564,13 @@ export function TubiPlayer({
               <>
                 {streamErrorDetail}{" "}
                 <span className="block mt-1.5 text-white/50">
-                  Active gateway: <span className="font-mono text-white/85">{gatewayOriginUrl}</span>
+                  Stream origin: <span className="font-mono text-white/85">{gatewayOriginUrl}</span>
                 </span>
               </>
             ) : (
               <>
-                No media bytes arrived from the stream gateway in time. Verify your{" "}
-                <span className="font-mono text-white/85">{gatewayOriginUrl}</span> gateway or outbound P2P connectivity, then retry.
+                No media bytes arrived from the stream peers in time via{" "}
+                <span className="font-mono text-white/85">{gatewayOriginUrl}</span>. Click Retry Stream or try another title.
               </>
             )}
           </p>

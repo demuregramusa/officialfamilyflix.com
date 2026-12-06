@@ -462,6 +462,11 @@ async function warmTorrentSource(
   await openApprovedTorrentMedia(torrent).catch(() => {});
 }
 
+function isLikelyBotUserAgent(request: import("express").Request): boolean {
+  const ua = (request.header("user-agent") || "").toLowerCase();
+  return /bot|crawl|spider|slurp|facebookexternalhit|meta-webindexer|headless|preview|WhatsApp|Discordbot|Twitterbot/i.test(ua);
+}
+
 router.get("/v1/titles/:slug", async (request, response) => {
   const parsed = GetPublicTitleParams.safeParse(request.params);
   if (!parsed.success) {
@@ -472,9 +477,6 @@ router.get("/v1/titles/:slug", async (request, response) => {
   if (!row) {
     response.status(404).json({ error: "This title is not available in the approved catalog." });
     return;
-  }
-  if (row.torrent) {
-    warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
   }
   response.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   response.json(toPublicTitleDetail(row));
@@ -498,7 +500,9 @@ router.get("/playback/:slug", async (request, response) => {
   }
   const torrentStreamPath = `/api/playback/${encodeURIComponent(parsed.data.slug)}/media`;
   if (row.torrent && playback.url === torrentStreamPath) {
-    warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
+    if (!isLikelyBotUserAgent(request)) {
+      warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
+    }
     response.json(playback);
     return;
   }
@@ -567,8 +571,8 @@ router.get("/playback/:slug/episodes/:episodeId", async (request, response) => {
   }
   const torrentStreamPath = `/api/playback/${encodeURIComponent(parsed.data.slug)}/episodes/${encodeURIComponent(parsed.data.episodeId)}/media`;
   if (playback.url === torrentStreamPath) {
-    if (row.torrent) {
-      openApprovedTorrentMedia(row.torrent).catch(() => {});
+    if (row.torrent && !isLikelyBotUserAgent(request)) {
+      warmTorrentSource(row.torrent, row.movie.slug).catch(() => {});
     }
     response.json(playback);
     return;
@@ -754,7 +758,11 @@ router.get("/site-config", async (_request, response) => {
   const copyrightContact = contactName && contactEmail && contactAddress
     ? { name: contactName, email: contactEmail, address: contactAddress }
     : null;
-  const webtorrentGatewayUrl = await resolveWebTorrentGatewayUrl();
+  const resolvedGatewayUrl = await resolveWebTorrentGatewayUrl();
+  const webtorrentGatewayUrl =
+    resolvedGatewayUrl && !/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(resolvedGatewayUrl)
+      ? resolvedGatewayUrl
+      : (process.env.FAMILYFLIX_PUBLIC_URL?.trim() || "https://familyflix.demuregram.org");
   response.json({ name, tagline, copyrightContactReady: Boolean(copyrightContact), copyrightContact, webtorrentGatewayUrl });
 });
 
