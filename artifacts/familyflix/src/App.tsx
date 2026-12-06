@@ -2037,7 +2037,7 @@ function AppRoutes() {
     <Route path="/developers/docs" component={DeveloperDocs}/>
     <Route path="/search" component={SearchPage}/>
     <Route path="/title/:slug">{p=>p?<DetailPage slug={p.slug}/>:null}</Route>
-    <Route path="/watch/:slug/:episodeId">{p=>p?<WatchPage slug={p.slug} episodeId={p.episodeId}/>:null}</Route>
+    <Route path="/watch/:slug/:episodeId">{p=>p?<WatchPage slug={p.slug} episodeId={p.episodeId && p.episodeId !== "null" && p.episodeId !== "undefined" ? p.episodeId : undefined}/>:null}</Route>
     <Route path="/watch/:slug">{p=>p?<WatchPage slug={p.slug}/>:null}</Route>
     <Route path="/my-list" component={MyListPage}/>
     <Route path="/auth/sign-in" component={()=> <AuthPage/>}/>

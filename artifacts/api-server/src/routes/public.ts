@@ -82,54 +82,150 @@ async function serveTorrentMedia(
   }
 
   const gatewayBase = await resolveWebTorrentGatewayUrl();
-  if (gatewayBase && source.infoHash) {
-    try {
-      const upstreamUrl = new URL(`${gatewayBase}/stream`);
-      upstreamUrl.searchParams.set("hash", source.infoHash);
-      upstreamUrl.searchParams.set("slug", row.movie.slug);
-      if (source.sourceUrl) upstreamUrl.searchParams.set("src", source.sourceUrl);
-      const upstreamHeaders: Record<string, string> = {};
-      const rangeHeader = request.header("range");
-      if (rangeHeader) upstreamHeaders.range = rangeHeader;
-      const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
-      if (gwToken) upstreamHeaders["x-gateway-token"] = gwToken;
+  const publicGatewayDisplay =
+    gatewayBase && !/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(gatewayBase)
+      ? gatewayBase
+      : (process.env.FAMILYFLIX_PUBLIC_URL?.trim() || "https://familyflix.demuregram.org");
 
-      const upstream = await fetch(upstreamUrl.toString(), {
-        method: headOnly || request.method === "HEAD" ? "HEAD" : "GET",
-        headers: upstreamHeaders,
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (upstream.ok || upstream.status === 206) {
-        response.status(upstream.status);
-        for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
-          const val = upstream.headers.get(h);
-          if (val) response.setHeader(h, val);
-        }
-        response.setHeader("Cache-Control", "private, no-store");
-        if (headOnly || request.method === "HEAD" || !upstream.body) {
-          response.end();
+  if (gatewayBase && source.infoHash) {
+    // Build candidate list: primary source first, then alternative approved torrents (720p/1080p x264) for same movie
+    let candidateSources = [source];
+    if (source.movieSourceId) {
+      try {
+        const siblings = await db
+          .select()
+          .from(importedTorrentSources)
+          .where(
+            and(
+              eq(importedTorrentSources.movieSourceId, source.movieSourceId),
+              eq(importedTorrentSources.playbackStatus, "active"),
+              eq(importedTorrentSources.rightsStatus, "approved"),
+            ),
+          );
+        const others = siblings
+          .filter((s) => s.id !== source.id && s.infoHash && s.infoHash !== source.infoHash)
+          .sort((a, b) => {
+            const aScore = (a.videoCodec !== "x265" ? 500 : 0) + (a.quality === "720p" ? 200 : a.quality === "1080p" ? 100 : 0) + (a.seeders ?? 0) * 5;
+            const bScore = (b.videoCodec !== "x265" ? 500 : 0) + (b.quality === "720p" ? 200 : b.quality === "1080p" ? 100 : 0) + (b.seeders ?? 0) * 5;
+            return bScore - aScore;
+          });
+        candidateSources = [source, ...others.slice(0, 2)];
+      } catch {}
+    }
+
+    let lastUpstreamStatus = 503;
+    let lastUpstreamError = "Stream peers are taking longer than expected to respond. Retrying automatically.";
+    let gatewayReachable = false;
+
+    for (const candidate of candidateSources) {
+      if (!candidate.infoHash) continue;
+      if (request.destroyed || response.destroyed || response.writableEnded) return;
+
+      const connectController = new AbortController();
+      const connectTimer = setTimeout(() => {
+        connectController.abort(new Error("Gateway upstream response headers timed out."));
+      }, 42_000);
+
+      const onClientAbort = () => {
+        clearTimeout(connectTimer);
+        connectController.abort();
+      };
+      request.once("aborted", onClientAbort);
+      response.once("close", onClientAbort);
+
+      try {
+        const upstreamUrl = new URL(`${gatewayBase}/stream`);
+        upstreamUrl.searchParams.set("hash", candidate.infoHash);
+        upstreamUrl.searchParams.set("slug", row.movie.slug);
+        if (candidate.sourceUrl) upstreamUrl.searchParams.set("src", candidate.sourceUrl);
+        const upstreamHeaders: Record<string, string> = {};
+        const rangeHeader = request.header("range");
+        if (rangeHeader) upstreamHeaders.range = rangeHeader;
+        const gwToken = process.env.WEBTORRENT_GATEWAY_TOKEN?.trim();
+        if (gwToken) upstreamHeaders["x-gateway-token"] = gwToken;
+
+        const upstream = await fetch(upstreamUrl.toString(), {
+          method: headOnly || request.method === "HEAD" ? "HEAD" : "GET",
+          headers: upstreamHeaders,
+          signal: connectController.signal,
+        });
+        clearTimeout(connectTimer);
+        gatewayReachable = true;
+
+        if (upstream.ok || upstream.status === 206) {
+          response.status(upstream.status);
+          for (const h of ["content-type", "content-length", "content-range", "accept-ranges", "content-disposition"]) {
+            const val = upstream.headers.get(h);
+            if (val) response.setHeader(h, val);
+          }
+          response.setHeader("Cache-Control", "private, no-store");
+          if (headOnly || request.method === "HEAD" || !upstream.body) {
+            request.removeListener("aborted", onClientAbort);
+            response.removeListener("close", onClientAbort);
+            response.end();
+            return;
+          }
+
+          const { Readable } = await import("node:stream");
+          const proxyStream = Readable.fromWeb(upstream.body as any);
+          const cleanupProxy = () => {
+            request.removeListener("aborted", onClientAbort);
+            response.removeListener("close", onClientAbort);
+            if (!proxyStream.destroyed) {
+              try { proxyStream.destroy(); } catch {}
+            }
+          };
+          proxyStream.on("error", (streamErr) => {
+            request.log?.warn({ err: streamErr, slug }, "Upstream gateway stream interrupted");
+            cleanupProxy();
+            if (!response.headersSent) {
+              response.status(503).json({
+                error: "Stream interrupted while buffering from peers. Retrying.",
+                gatewayUrl: publicGatewayDisplay,
+              });
+            } else if (!response.destroyed) {
+              try { response.destroy(); } catch {}
+            }
+          });
+          proxyStream.once("end", () => {
+            request.removeListener("aborted", onClientAbort);
+            response.removeListener("close", onClientAbort);
+          });
+          request.once("aborted", cleanupProxy);
+          response.once("close", () => {
+            if (!response.writableEnded) cleanupProxy();
+          });
+          proxyStream.pipe(response);
           return;
         }
-        const { Readable } = await import("node:stream");
-        Readable.fromWeb(upstream.body as any).pipe(response);
-        return;
-      }
 
-      if (upstream.status === 503 || upstream.status === 404) {
-        const ct = upstream.headers.get("content-type") || "";
-        let upstreamError = `No media bytes arrived from gateway ${gatewayBase} in time.`;
-        if (ct.includes("application/json")) {
-          const body = await upstream.json().catch(() => null) as { error?: string } | null;
-          if (body?.error) upstreamError = body.error;
+        request.removeListener("aborted", onClientAbort);
+        response.removeListener("close", onClientAbort);
+
+        if (upstream.status === 503 || upstream.status === 404) {
+          lastUpstreamStatus = upstream.status;
+          const ct = upstream.headers.get("content-type") || "";
+          if (ct.includes("application/json")) {
+            const body = await upstream.json().catch(() => null) as { error?: string } | null;
+            if (body?.error) lastUpstreamError = body.error;
+          }
+          continue;
         }
-        response.status(upstream.status).json({
-          error: upstreamError,
-          gatewayUrl: gatewayBase,
-        });
-        return;
+      } catch (err) {
+        clearTimeout(connectTimer);
+        request.removeListener("aborted", onClientAbort);
+        response.removeListener("close", onClientAbort);
+        if (request.destroyed || response.destroyed || response.writableEnded) return;
+        request.log?.warn({ err, slug, gatewayBase, hash: candidate.infoHash }, "Gateway fetch attempt failed");
       }
-    } catch (err) {
-      request.log?.warn({ err, slug, gatewayBase }, "Configured WEBTORRENT_GATEWAY_URL proxy failed; falling back to local WebTorrent");
+    }
+
+    if (gatewayReachable && !response.headersSent) {
+      response.status(lastUpstreamStatus).json({
+        error: lastUpstreamError,
+        gatewayUrl: publicGatewayDisplay,
+      });
+      return;
     }
   }
 

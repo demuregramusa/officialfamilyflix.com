@@ -1,6 +1,17 @@
+import { EventEmitter } from "node:events";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { recoverInterruptedArchiveJobs } from "./lib/movie-archive-import";
+
+EventEmitter.defaultMaxListeners = 64;
+
+process.on("uncaughtException", (err) => {
+  logger.error({ err }, "Non-fatal uncaughtException in API server");
+});
+
+process.on("unhandledRejection", (reason) => {
+  logger.error({ reason }, "Non-fatal unhandledRejection in API server");
+});
 
 const rawPort = process.env["PORT"];
 

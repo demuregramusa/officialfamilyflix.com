@@ -196,7 +196,7 @@ async function hydrateCatalogMovies(movieRows: Movie[]): Promise<CatalogRow[]> {
       score += 10000;
     }
     if (t.videoCodec !== "x265") score += 500;
-    if (t.quality === "720p") score += 150;
+    if (t.quality === "720p") score += 350;
     else if (t.quality === "1080p") score += 100;
     else if (t.quality === "2160p") score -= 500;
     return score;

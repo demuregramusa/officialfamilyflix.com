@@ -166,7 +166,9 @@ export function TubiPlayer({
   const [hasFiredImpression, setHasFiredImpression] = useState(false);
   const [adIsMuted, setAdIsMuted] = useState(true);
   const adVideoRef = useRef<HTMLVideoElement>(null);
-  const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>("https://209-74-86-49.sslip.io");
+  const [gatewayOriginUrl, setGatewayOriginUrl] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.origin : "https://familyflix.demuregram.org"
+  );
   const [streamErrorDetail, setStreamErrorDetail] = useState<string | null>(null);
 
   useEffect(() => {
@@ -984,19 +986,8 @@ export function TubiPlayer({
       setIsPlaying(false);
     };
     let retryCount = 0;
-    const onError = () => {
-      if (showingAdRef.current) return;
-      if (retryCount < 1) {
-        retryCount += 1;
-        setTimeout(() => {
-          if (showingAdRef.current) return;
-          if (videoRef.current) {
-            videoRef.current.load();
-            videoRef.current.play().catch(() => {});
-          }
-        }, 1200);
-        return;
-      }
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const reportPlaybackError = () => {
       setHasError(true);
       setIsBuffering(false);
       if (playback?.url?.startsWith("/api/")) {
@@ -1004,11 +995,32 @@ export function TubiPlayer({
           .then(async (res) => {
             if (res.ok || res.status === 206) return;
             const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
-            if (data?.gatewayUrl) setGatewayOriginUrl(data.gatewayUrl);
+            if (data?.gatewayUrl && !/127\.0\.0\.1|localhost/i.test(data.gatewayUrl)) {
+              setGatewayOriginUrl(data.gatewayUrl);
+            }
             if (data?.error) setStreamErrorDetail(data.error);
           })
           .catch(() => {});
       }
+    };
+    const onError = () => {
+      if (showingAdRef.current) return;
+      if (retryCount < 3) {
+        retryCount += 1;
+        const delayMs = retryCount === 1 ? 2500 : retryCount === 2 ? 5000 : 8000;
+        setHasError(false);
+        setIsBuffering(true);
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (showingAdRef.current) return;
+          if (videoRef.current) {
+            videoRef.current.load();
+            videoRef.current.play().catch(() => {});
+          }
+        }, delayMs);
+        return;
+      }
+      reportPlaybackError();
     };
     const onEndedInternal = () => {
       if (showingAdRef.current) return;
@@ -1026,6 +1038,7 @@ export function TubiPlayer({
     video.addEventListener("ended", onEndedInternal);
 
     return () => {
+      if (retryTimer) clearTimeout(retryTimer);
       video.removeEventListener("timeupdate", onTime);
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
       video.removeEventListener("canplay", onCanPlay);
@@ -1037,7 +1050,7 @@ export function TubiPlayer({
     };
   }, [onTimeUpdate, onEnded, initialTime, performInitialSeek, playback?.url, fetchCuePoints, requestAdBreak, effectiveSlug, episodeId]);
 
-  // Prevent infinite "Loading presentation..." hangs if no stream bytes arrive within 12s
+  // Allow enough time (45s) for cold BitTorrent peers to verify & flush first piece before surfacing error
   useEffect(() => {
     if (!isBuffering || showingAd || hasError) return;
     const stallTimer = setTimeout(() => {
@@ -1050,13 +1063,15 @@ export function TubiPlayer({
             .then(async (res) => {
               if (res.ok || res.status === 206) return;
               const data = await res.json().catch(() => null) as { error?: string; gatewayUrl?: string } | null;
-              if (data?.gatewayUrl) setGatewayOriginUrl(data.gatewayUrl);
+              if (data?.gatewayUrl && !/127\.0\.0\.1|localhost/i.test(data.gatewayUrl)) {
+                setGatewayOriginUrl(data.gatewayUrl);
+              }
               if (data?.error) setStreamErrorDetail(data.error);
             })
             .catch(() => {});
         }
       }
-    }, 16_000);
+    }, 45_000);
     return () => clearTimeout(stallTimer);
   }, [isBuffering, showingAd, hasError, playback?.url]);
 
