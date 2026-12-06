@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { authClient } from "./auth-client";
 import { getUserScopeId, purgeLegacyUnscopedStorage } from "./user-scope";
 
+export const FREE_MY_LIST_LIMIT = 10;
+
 export interface OfflineDownloadItem {
   slug: string;
   name: string;
@@ -22,6 +24,9 @@ export interface SubscriptionContextType {
   hasPreOrder: boolean;
   hasCustomAvatars: boolean;
   hasAIAssistant: boolean;
+  hasCloudSync: boolean;
+  hasUnlimitedMyList: boolean;
+  hasPriorityAutoplay: boolean;
   voiceChatEnabled: boolean;
   setVoiceChatEnabled: (enabled: boolean) => void;
   humanVoice: string;
@@ -221,15 +226,20 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
 
   const isDownloaded = useCallback(
     (slug: string, episodeId?: string) => {
+      if (!isSubscribed) return false;
       return offlineDownloads.some(
         (d) => d.slug === slug && (episodeId ? d.episodeId === episodeId : !d.episodeId)
       );
     },
-    [offlineDownloads]
+    [isSubscribed, offlineDownloads]
   );
 
   const saveToDevice = useCallback(
     async (item: Omit<OfflineDownloadItem, "savedAt" | "size">) => {
+      if (!isSubscribed) {
+        setIsModalOpen(true);
+        return;
+      }
       const existing = offlineDownloads.filter(
         (d) => !(d.slug === item.slug && (item.episodeId ? d.episodeId === item.episodeId : !d.episodeId))
       );
@@ -245,7 +255,7 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
         localStorage.setItem(scopedKey("familyflix_offline_downloads", userScope), JSON.stringify(updated));
       } catch {}
     },
-    [offlineDownloads, userScope]
+    [isSubscribed, offlineDownloads, userScope]
   );
 
   const removeDownload = useCallback(
@@ -272,13 +282,16 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
         hasSaveToDevice: isSubscribed,
         hasPreOrder: isSubscribed,
         hasCustomAvatars: isSubscribed,
-        hasAIAssistant: true, // Assistant available to all, voice chat unlocked for VIP
+        hasAIAssistant: true,
+        hasCloudSync: isSubscribed,
+        hasUnlimitedMyList: isSubscribed,
+        hasPriorityAutoplay: isSubscribed,
         voiceChatEnabled,
         setVoiceChatEnabled,
         humanVoice,
         setHumanVoice,
         preOrders,
-        offlineDownloads,
+        offlineDownloads: isSubscribed ? offlineDownloads : [],
         isPreOrdered,
         isDownloaded,
         togglePreOrder,

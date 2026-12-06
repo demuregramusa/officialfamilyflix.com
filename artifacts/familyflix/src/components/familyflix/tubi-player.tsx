@@ -20,6 +20,7 @@ import {
   Zap,
   Clock,
   ExternalLink,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSubscription } from "@/lib/subscription-context";
@@ -142,7 +143,7 @@ export function TubiPlayer({
   const [adSkipOffsetSec, setAdSkipOffsetSec] = useState(8);
   const adRemaining = Math.max(0, adDurationSec - adElapsedSec);
   const [adCanSkip, setAdCanSkip] = useState(false);
-  const [quality, setQuality] = useState("1080p Full HD (Uncapped)");
+  const [quality, setQuality] = useState(() => (isSubscribed ? "1080p Full HD (Uncapped)" : "720p HD"));
   const [isSavingOffline, setIsSavingOffline] = useState(false);
 
   useEffect(() => {
@@ -150,6 +151,12 @@ export function TubiPlayer({
       setShowingAd(false);
     }
   }, [hasAdFree]);
+
+  useEffect(() => {
+    if (!isSubscribed && (quality.includes("1080p") || quality.includes("4K"))) {
+      setQuality("720p HD");
+    }
+  }, [isSubscribed, quality]);
 
   const [watermarkBrand, setWatermarkBrand] = useState("FamilyFlix");
   const [watermarkEnabled, setWatermarkEnabled] = useState(true);
@@ -1350,6 +1357,12 @@ export function TubiPlayer({
       <video
         ref={videoRef}
         playsInline
+        controlsList="nodownload noremoteplayback"
+        disablePictureInPicture={!isSubscribed}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
         onClick={togglePlay}
         onDoubleClick={toggleFullscreen}
         className="h-full w-full object-contain cursor-pointer bg-black"
@@ -1462,13 +1475,13 @@ export function TubiPlayer({
               aria-hidden="true"
               data-testid="player-watermark-familyflix"
             >
-              <div className="flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1 backdrop-blur-md border border-white/15 shadow-xl">
-                <span className="flex size-4 items-center justify-center rounded-sm bg-gradient-to-tr from-purple-600 to-indigo-500 shadow-sm text-white">
-                  <BrandLogo className="size-2.5 ml-0.5 fill-white text-white" />
+              <div className="flex items-center gap-1.5 rounded-lg bg-[#101411]/85 px-2.5 py-1 backdrop-blur-md border border-[#8EE000]/35 shadow-[0_6px_16px_rgba(0,0,0,0.75)]">
+                <span className="flex size-4 items-center justify-center rounded-sm bg-[#161b17] border border-[#8EE000]/45 shadow-sm text-white">
+                  <BrandLogo className="size-3 text-white" />
                 </span>
                 <span className="font-extrabold tracking-tight text-[11px] sm:text-xs text-white">
                   {watermarkBrand === "FamilyFlix" ? (
-                    <>Family<span className="text-purple-400">Flix</span></>
+                    <>Family<span className="text-[#8EE000]">Flix</span></>
                   ) : (
                     watermarkBrand
                   )}
@@ -1900,41 +1913,54 @@ export function TubiPlayer({
                         </span>
                         {isSubscribed ? (
                           <span className="rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-bold text-amber-300">
-                            UNLIMITED
+                            UNLIMITED 4K
                           </span>
                         ) : (
-                          <span className="text-[9px] text-white/50">HD Standard</span>
+                          <span className="text-[9px] text-white/50">720p Standard Cap</span>
                         )}
                       </div>
                       <div className="space-y-1">
                         {[
-                          { id: "Auto (Adaptive)", label: "Auto (Adaptive)" },
-                          { id: "720p HD", label: "720p HD (60fps)" },
-                          { id: "1080p Full HD (Uncapped)", label: "1080p Full HD (Uncapped)" },
-                          { id: "4K Ultra HD (VIP)", label: "4K Ultra HD (VIP Master)" },
-                        ].map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              if (opt.id.includes("VIP") && !isSubscribed) {
-                                openSubscriptionModal();
-                                return;
-                              }
-                              setQuality(opt.id);
-                              triggerNotice(`Video Quality: ${opt.id}`);
-                            }}
-                            className={cn(
-                              "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition",
-                              quality === opt.id
-                                ? "bg-purple-600/30 text-white font-semibold ring-1 ring-purple-500/50"
-                                : "text-white/70 hover:bg-white/[0.06] hover:text-white"
-                            )}
-                          >
-                            <span>{opt.label}</span>
-                            {quality === opt.id ? <Check className="size-3.5 text-purple-400 shrink-0" /> : null}
-                          </button>
-                        ))}
+                          { id: "Auto (Adaptive)", label: "Auto (Standard HD)", premium: false },
+                          { id: "720p HD", label: "720p HD (Free Tier Max)", premium: false },
+                          { id: "1080p Full HD (Uncapped)", label: "1080p Full HD (VIP)", premium: true },
+                          { id: "4K Ultra HD (VIP)", label: "4K Ultra HD (VIP Master)", premium: true },
+                        ].map((opt) => {
+                          const locked = opt.premium && !isSubscribed;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                if (locked) {
+                                  openSubscriptionModal();
+                                  return;
+                                }
+                                setQuality(opt.id);
+                                triggerNotice(`Video Quality: ${opt.id}`);
+                              }}
+                              className={cn(
+                                "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition",
+                                quality === opt.id
+                                  ? "bg-purple-600/30 text-white font-semibold ring-1 ring-purple-500/50"
+                                  : locked
+                                  ? "text-white/50 hover:bg-amber-400/10 hover:text-amber-200"
+                                  : "text-white/70 hover:bg-white/[0.06] hover:text-white"
+                              )}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                {opt.label}
+                              </span>
+                              {locked ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-black text-amber-300">
+                                  <Lock className="size-2.5" /> VIP
+                                </span>
+                              ) : quality === opt.id ? (
+                                <Check className="size-3.5 text-purple-400 shrink-0" />
+                              ) : null}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -1942,7 +1968,7 @@ export function TubiPlayer({
               )}
             </div>
 
-            {/* Save to Device (Offline Download) */}
+            {/* Save to Device (Offline Download - Paid Plan Only) */}
             <button
               type="button"
               onClick={async () => {
@@ -1968,16 +1994,25 @@ export function TubiPlayer({
                   triggerNotice("Saved to Device! Available offline.");
                 }, 900);
               }}
-              aria-label="Save to Device"
+              aria-label={isSubscribed ? "Save to Device" : "Offline Downloads Disabled (Upgrade Required)"}
               className={cn(
-                "grid size-9 sm:size-10 place-items-center rounded-full transition active:scale-95",
-                isSavingOffline
+                "relative grid size-9 sm:size-10 place-items-center rounded-full transition active:scale-95",
+                !isSubscribed
+                  ? "text-white/45 hover:bg-amber-400/15 hover:text-amber-300"
+                  : isSavingOffline
                   ? "bg-purple-600 text-white animate-pulse"
                   : "text-white/80 hover:bg-white/15 hover:text-white"
               )}
-              title="Save to Device for Offline Playback"
+              title={
+                isSubscribed
+                  ? "Save to Device for Offline Playback"
+                  : "Offline Downloads Disabled on Free Plan — Click to Upgrade"
+              }
             >
               <Download className={cn("size-4", isSavingOffline && "animate-bounce")} />
+              {!isSubscribed && (
+                <Lock className="absolute bottom-1 right-1 size-2.5 text-amber-400" />
+              )}
             </button>
 
             {/* Fullscreen Button */}

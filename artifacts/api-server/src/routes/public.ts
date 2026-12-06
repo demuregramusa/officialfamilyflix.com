@@ -24,8 +24,9 @@ import {
 } from "../lib/torrent-playback";
 import { logger } from "../lib/logger";
 import { isTorrentPlaybackEligible } from "../lib/torrent-source-policy.mjs";
-import { requireSession } from "../lib/auth-middleware";
+import { getRequestSession, requireSession } from "../lib/auth-middleware";
 import { generateHumanSpeech } from "../lib/tts-service";
+import { isUserPremiumSubscriber } from "./user";
 
 setTorrentClientErrorHandler((error) => {
   logger.error({ err: error }, "Torrent client reported an error");
@@ -52,6 +53,24 @@ async function serveTorrentMedia(
   headOnly = false,
   episodeId?: string,
 ): Promise<void> {
+  const wantsDownload =
+    request.query.download === "1" ||
+    request.query.download === "true" ||
+    request.query.dl === "1" ||
+    request.query.disposition === "attachment";
+
+  if (wantsDownload) {
+    const session = await getRequestSession(request).catch(() => null);
+    const isPaid = isUserPremiumSubscriber(session?.user?.id, session?.user?.role);
+    if (!isPaid) {
+      response.status(403).json({
+        error: "Offline video downloads are disabled on free accounts. Upgrade to FamilyFlix VIP to unlock downloads.",
+        code: "PAID_TIER_REQUIRED",
+      });
+      return;
+    }
+  }
+
   const row = await getPublicCatalogRowBySlug(slug);
   const expectedUrl = episodeId
     ? `/api/playback/${encodeURIComponent(slug)}/episodes/${encodeURIComponent(episodeId)}/media`
@@ -484,7 +503,12 @@ router.get("/v1/titles/:slug", async (request, response) => {
 router.get("/playback/history", requireSession, async (_request, response): Promise<void> => {
   response.setHeader("Cache-Control", "private, no-store");
   response.setHeader("Vary", "Cookie");
-  const userId = response.locals.session.user.id;
+  const sessionUser = response.locals.session.user;
+  const userId = sessionUser.id;
+  if (!isUserPremiumSubscriber(userId, sessionUser.role)) {
+    response.json({ items: [], cloudSyncEnabled: false, tier: "free" });
+    return;
+  }
   const rows = await db
     .select({
       progressSeconds: playbackProgress.progressSeconds,
@@ -819,10 +843,20 @@ router.put("/playback/:slug/progress", requireSession, async (request, response)
     response.status(400).json({ error: "Invalid playback progress." });
     return;
   }
+  const sessionUser = response.locals.session.user;
+  if (!isUserPremiumSubscriber(sessionUser.id, sessionUser.role)) {
+    response.json({
+      success: false,
+      cloudSyncEnabled: false,
+      tier: "free",
+      message: "Cross-device cloud watch sync requires a FamilyFlix VIP subscription.",
+    });
+    return;
+  }
   await savePlaybackProgress(
     params.data.slug,
     null,
-    response.locals.session.user.id,
+    sessionUser.id,
     parsed.data.progressSeconds,
     parsed.data.durationSeconds,
     response,
@@ -836,10 +870,20 @@ router.put("/playback/:slug/episodes/:episodeId/progress", requireSession, async
     response.status(400).json({ error: "Invalid episode progress." });
     return;
   }
+  const sessionUser = response.locals.session.user;
+  if (!isUserPremiumSubscriber(sessionUser.id, sessionUser.role)) {
+    response.json({
+      success: false,
+      cloudSyncEnabled: false,
+      tier: "free",
+      message: "Cross-device cloud watch sync requires a FamilyFlix VIP subscription.",
+    });
+    return;
+  }
   await savePlaybackProgress(
     params.data.slug,
     params.data.episodeId,
-    response.locals.session.user.id,
+    sessionUser.id,
     parsed.data.progressSeconds,
     parsed.data.durationSeconds,
     response,

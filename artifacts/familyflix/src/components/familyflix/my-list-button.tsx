@@ -1,6 +1,7 @@
 import { Check, Plus } from "lucide-react";
 
 import { useMyList } from "@/components/familyflix/my-list-provider";
+import { FREE_MY_LIST_LIMIT, useSubscription } from "@/lib/subscription-context";
 import { cn } from "@/lib/utils";
 
 export function MyListButton({
@@ -14,11 +15,16 @@ export function MyListButton({
   variant?: "button" | "icon";
   className?: string;
 }) {
-  const { has, toggle, hydrated } = useMyList();
+  const { slugs, has, toggle, hydrated } = useMyList();
+  const { isSubscribed, openSubscriptionModal } = useSubscription();
   const saved = hydrated && has(slug);
   const Icon = saved ? Check : Plus;
 
   function handleClick() {
+    if (!saved && !isSubscribed && slugs.length >= FREE_MY_LIST_LIMIT) {
+      openSubscriptionModal();
+      return;
+    }
     toggle(slug);
   }
 

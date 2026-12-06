@@ -75,12 +75,17 @@ router.post("/support/report", async (request, response) => {
 const globalSubscribers = new Set<string>();
 const globalPreOrders = new Map<string, Set<string>>(); // userId -> Set of slugs
 
+export function isUserPremiumSubscriber(userId?: string | null, role?: string | null): boolean {
+  if (role === "admin" || role === "premium") return true;
+  if (userId && globalSubscribers.has(userId)) return true;
+  return false;
+}
+
 router.get("/user/subscription", async (request, response) => {
   response.setHeader("Cache-Control", "private, no-store");
   response.setHeader("Vary", "Cookie");
   const session = await getRequestSession(request).catch(() => null);
-  const isAdmin = session?.user?.role === "admin";
-  const isPremium = isAdmin || Boolean(session?.user?.id && (globalSubscribers.has(session.user.id) || session.user.role === "premium"));
+  const isPremium = isUserPremiumSubscriber(session?.user?.id, session?.user?.role);
 
   response.json({
     tier: isPremium ? "premium" : "free",
@@ -93,6 +98,9 @@ router.get("/user/subscription", async (request, response) => {
     hasPreOrder: isPremium,
     hasCustomAvatars: isPremium,
     hasAIAssistant: isPremium,
+    hasCloudSync: isPremium,
+    hasUnlimitedMyList: isPremium,
+    hasPriorityAutoplay: isPremium,
     verificationBadge: isPremium ? "Verified VIP Member" : null,
   });
 });

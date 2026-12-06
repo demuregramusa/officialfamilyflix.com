@@ -142,18 +142,22 @@ export function StudioAdminShell({ children }: { children: ReactNode }) {
           className="flex min-w-0 items-center gap-2.5"
           data-testid="link-studio-brand"
         >
-          <span className="inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#191919] ring-1 ring-white/15 shadow-[0_4px_16px_rgba(142,224,0,0.22)]">
+          <span className="brand-badge-3d inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
             <img
-              src="/icon-192.png?v=20261205"
+              src="/icon-192.png?v=20261205-3d"
               alt=""
               aria-hidden="true"
+              draggable={false}
               className="size-full object-cover"
             />
           </span>
           <div className="min-w-0 leading-tight">
             <span className="block truncate text-[15px] font-bold tracking-tight text-white">
-              FamilyFlix{" "}
-              <span className="bg-gradient-to-r from-[#FF3B5C] to-[#00D2FF] bg-clip-text text-transparent">
+              Family
+              <span className="text-[#8EE000] drop-shadow-[0_1px_6px_rgba(142,224,0,0.45)]">
+                Flix
+              </span>{" "}
+              <span className="text-xs font-semibold text-white/70">
                 Studio
               </span>
             </span>

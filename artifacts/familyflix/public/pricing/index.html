@@ -12,19 +12,19 @@
   <meta name="brand-motto" content="We Stand on Business" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <link rel="canonical" href="https://familyflix.demuregram.com/pricing" />
-  <link rel="icon" href="/favicon.ico?v=20261205" sizes="any" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=20261205" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=20261205" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261205" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261205" />
+  <link rel="icon" href="/favicon.ico?v=20261205-3d" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=20261205-3d" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=20261205-3d" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261205-3d" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261205-3d" />
   <meta property="og:site_name" content="FamilyFlix™ · Demure Platforms Inc." />
   <meta property="og:title" content="FamilyFlix™ Pricing — 78% Cheaper Than Netflix Ad-Free | We Stand on Business" />
   <meta property="og:description" content="Ad-free 4K cinema streaming starting at $3.99/mo via PayPal or Whop. Built by Demure Platforms Inc." />
   <meta property="og:url" content="https://familyflix.demuregram.com/pricing" />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="https://familyflix.demuregram.org/og-image.jpg?v=20261205" />
+  <meta property="og:image" content="https://familyflix.demuregram.org/og-image.jpg?v=20261205-3d" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://familyflix.demuregram.org/og-image.jpg?v=20261205" />
+  <meta name="twitter:image" content="https://familyflix.demuregram.org/og-image.jpg?v=20261205-3d" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -73,6 +73,21 @@
     ]
   }
   </script>
+  <script>
+    (function () {
+      var block = function (e) { e.preventDefault(); e.stopPropagation(); return false; };
+      window.addEventListener("contextmenu", block, true);
+      document.addEventListener("contextmenu", block, true);
+      window.addEventListener("keydown", function (e) {
+        var k = (e.key || "").toUpperCase();
+        var m = e.ctrlKey || e.metaKey;
+        if (k === "F12" || (m && e.shiftKey && (k === "I" || k === "J" || k === "C")) || (m && !e.shiftKey && k === "U") || (e.metaKey && e.altKey && (k === "I" || k === "J" || k === "C" || k === "U"))) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
+    })();
+  </script>
   <style>
     :root{color-scheme:dark}
     *{box-sizing:border-box}
@@ -80,8 +95,9 @@
     header{position:sticky;top:0;z-index:20;background:rgba(9,11,16,.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,.08)}
     .wrap{max-width:1160px;margin:0 auto;padding:0 16px}
     .nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;min-height:64px;padding:10px 0;gap:10px 16px}
-    .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:#fff;font-weight:700;font-size:17px}
-    .brand img{width:28px;height:28px;border-radius:8px}
+    .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:#fff;font-weight:800;font-size:18px;letter-spacing:-.02em;user-select:none}
+    .brand img{width:34px;height:34px;border-radius:10px;border:1px solid rgba(142,224,0,.48);box-shadow:0 8px 20px -4px rgba(142,224,0,.45),0 4px 10px rgba(0,0,0,.85);-webkit-user-drag:none}
+    .brand b{color:#8EE000;text-shadow:0 2px 8px rgba(142,224,0,.45)}
     .hero{padding:40px 0 24px;text-align:center}
     h1{font-size:clamp(26px,5vw,46px);margin:0;letter-spacing:-.03em}
     .sub{max-width:640px;margin:12px auto 0;color:#a1a1aa;font-size:15px}
@@ -109,10 +125,10 @@
     footer a{color:#00d2ff;text-decoration:none;margin:0 8px}
   </style>
 </head>
-<body>
+<body oncontextmenu="return false;">
   <header>
     <div class="wrap nav">
-      <a class="brand" href="/"><img src="/icon-192.png?v=20261205" alt="FamilyFlix™" /> FamilyFlix™</a>
+      <a class="brand" href="/"><img src="/icon-192.png?v=20261205-3d" alt="FamilyFlix™" draggable="false" /> <span>Family<b>Flix™</b></span></a>
       <div style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:center;font-size:13px">
         <a href="/" style="color:#a1a1aa;text-decoration:none">Back to Streaming</a>
         <a href="https://billing.demuregram.com/pricing" style="color:#00d2ff;text-decoration:none;font-weight:600">All Demure Plans</a>

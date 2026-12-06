@@ -7,7 +7,7 @@ import { Upload as TusUpload } from "tus-js-client";
 import {
   ArrowLeft, ArrowRight, Bookmark, Check, ChevronLeft, CircleHelp, Clapperboard, Clock3,
   Copyright, FileCheck2, Film, Flag, History, Info, LayoutDashboard, LibraryBig,
-  LockKeyhole, Menu, Play, Search, Settings2, ShieldAlert, ShieldCheck,
+  Lock, LockKeyhole, Menu, Play, Search, Settings2, ShieldAlert, ShieldCheck,
   Sparkles, Upload, UserRound, UsersRound, Volume2, X,
   Share2, Download, CalendarCheck, BadgeCheck, Bot, Zap, DollarSign, Loader2, Code2,
 } from "lucide-react";
@@ -79,7 +79,7 @@ import { AdminAnalyticsDashboard } from "@/components/familyflix/admin-analytics
 import { AdBreakManager } from "@/components/familyflix/ad-manager";
 import { UserManager } from "@/components/familyflix/user-manager";
 import { BrandLogo } from "@/components/familyflix/logo";
-import { SubscriptionProvider, useSubscription } from "@/lib/subscription-context";
+import { FREE_MY_LIST_LIMIT, SubscriptionProvider, useSubscription } from "@/lib/subscription-context";
 import { SubscriptionModal } from "@/components/familyflix/subscription-modal";
 import { ShareModal } from "@/components/familyflix/share-modal";
 import { AvatarPickerModal } from "@/components/familyflix/avatar-picker-modal";
@@ -110,9 +110,9 @@ const errorText = (e: unknown) => e instanceof Error ? e.message : "Something we
 const isoDateTime = (value: FormDataEntryValue | null) => value ? new Date(String(value)).toISOString() : null;
 function Brand() {
   const { isKidsMode } = useProfile();
-  return <Link href="/" className="brand-lockup" data-testid="link-familyflix-home" aria-label="FamilyFlix home">
-    <span className={cn("inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#191919] ring-1 ring-white/15 shadow-[0_6px_18px_rgba(142,224,0,0.22)]", isKidsMode && "ring-2 ring-amber-400/80")}>
-      <img src="/icon-192.png?v=20261205" alt="" aria-hidden="true" className="size-full object-cover" />
+  return <Link href="/" className="brand-lockup group" data-testid="link-familyflix-home" aria-label="FamilyFlix home">
+    <span className={cn("brand-badge-3d inline-flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px]", isKidsMode && "ring-2 ring-amber-400/80")}>
+      <img src="/icon-192.png?v=20261205-3d" alt="" aria-hidden="true" draggable={false} className="size-full object-cover" />
     </span>
     <span>
       <span className="brand-word">family<b>flix</b></span>
@@ -709,6 +709,10 @@ function DetailPage({ slug }: { slug: string }) {
   function toggleSaved() {
     let slugs: string[] = [];
     try { slugs = JSON.parse(localStorage.getItem(listKey) || "[]"); } catch { slugs = []; }
+    if (!saved && !isSubscribed && slugs.length >= FREE_MY_LIST_LIMIT) {
+      openSubscriptionModal();
+      return;
+    }
     const next = saved ? slugs.filter(s => s !== slug) : [...new Set([...slugs, slug])];
     localStorage.setItem(listKey, JSON.stringify(next));
     window.dispatchEvent(new Event("ff_list_updated"));
@@ -822,18 +826,32 @@ function DetailPage({ slug }: { slug: string }) {
           <span>{isPreOrdered(detail.slug) ? "Pre-Ordered ✓" : "Pre-Order"}</span>
         </button>
 
-        {/* Save to Device (Offline Download) */}
+        {/* Save to Device (Offline Download - Paid Tier Only) */}
         <button
           type="button"
           onClick={handleSaveToDevice}
           className={cn(
             "button-secondary flex items-center gap-2",
-            isDownloaded(detail.slug) && "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+            !isSubscribed
+              ? "border-amber-400/35 text-amber-200"
+              : isDownloaded(detail.slug) && "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
           )}
-          title="Save to device for offline playback"
+          title={isSubscribed ? "Save to device for offline playback" : "Offline downloads are disabled on free accounts. Click to upgrade."}
         >
-          <Download size={15} className={downloading ? "animate-bounce" : ""} />
-          <span>{isDownloaded(detail.slug) ? "Saved Offline ✓" : downloading ? "Saving..." : "Save to Device"}</span>
+          {isSubscribed ? (
+            <Download size={15} className={downloading ? "animate-bounce" : ""} />
+          ) : (
+            <Lock size={14} className="text-amber-300" />
+          )}
+          <span>
+            {!isSubscribed
+              ? "Download · VIP"
+              : isDownloaded(detail.slug)
+              ? "Saved Offline ✓"
+              : downloading
+              ? "Saving..."
+              : "Save to Device"}
+          </span>
         </button>
 
         <LikeDislikeButtons slug={detail.slug} genres={detail.genres} />
@@ -947,7 +965,9 @@ function DetailPage({ slug }: { slug: string }) {
 }
 function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   const { activeProfile } = useProfile();
+  const { isSubscribed, openSubscriptionModal, saveToDevice, isDownloaded } = useSubscription();
   const [watchReportModalOpen, setWatchReportModalOpen] = useState(false);
+  const [watchDownloading, setWatchDownloading] = useState(false);
   const lastSavedAtRef = useRef(0);
   const countdownCancelRef = useRef<(() => void) | null>(null);
   const [, navigate] = useLocation();
@@ -969,12 +989,12 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
     retry: false,
   } });
   const movieProgress = useGetPlaybackProgress(slug, { query: {
-    enabled: !!userId && !episodeId,
+    enabled: !!userId && isSubscribed && !episodeId,
     queryKey: [...getGetPlaybackProgressQueryKey(slug), userId ?? "signed-out"],
     retry: false,
   } });
   const episodeProgress = useGetEpisodePlaybackProgress(slug, episodeId ?? "", { query: {
-    enabled: !!userId && !!episodeId,
+    enabled: !!userId && isSubscribed && !!episodeId,
     queryKey: [...getGetEpisodePlaybackProgressQueryKey(slug, episodeId ?? ""), userId ?? "signed-out"],
     retry: false,
   } });
@@ -1010,7 +1030,7 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
     return getSavedWatchProgress(activeProfile.id, slug, episodeId, userScope);
   }, [activeProfile.id, slug, episodeId, userScope]);
 
-  const effectiveInitialTime = (progress?.progressSeconds && progress.progressSeconds > 0)
+  const effectiveInitialTime = (isSubscribed && progress?.progressSeconds && progress.progressSeconds > 0)
     ? progress.progressSeconds
     : savedLocalProgress;
 
@@ -1036,6 +1056,10 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   function toggleSaved() {
     let slugs: string[] = [];
     try { slugs = JSON.parse(localStorage.getItem(listKey) || "[]"); } catch { slugs = []; }
+    if (!saved && !isSubscribed && slugs.length >= FREE_MY_LIST_LIMIT) {
+      openSubscriptionModal();
+      return;
+    }
     const next = saved ? slugs.filter(s => s !== slug) : [...new Set([...slugs, slug])];
     localStorage.setItem(listKey, JSON.stringify(next));
     window.dispatchEvent(new Event("ff_list_updated"));
@@ -1063,8 +1087,8 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
       genres: detail?.genres || [],
     }, userScope);
 
-    // Cross-platform sync to database when logged in
-    if (userId) {
+    // Cross-device cloud watch state sync (Platform & Sync) requires paid plan
+    if (userId && isSubscribed) {
       const data = { progressSeconds, durationSeconds };
       if (episodeId) {
         saveEpisodeProgress.mutate({ slug, episodeId, data }, {
@@ -1186,9 +1210,15 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
         <div className="mt-6 space-y-4">
           {/* Metadata Badges */}
           <div className="flex flex-wrap items-center gap-2 text-[10px]">
-            <span className="rounded bg-gradient-to-r from-amber-400 to-orange-500 px-2.5 py-0.5 font-black uppercase tracking-wider text-black shadow-sm">
-              FREE STREAM
-            </span>
+            {isSubscribed ? (
+              <span className="rounded bg-gradient-to-r from-emerald-400 to-lime-400 px-2.5 py-0.5 font-black uppercase tracking-wider text-black shadow-sm">
+                VIP AD-FREE · 4K · DOWNLOADS
+              </span>
+            ) : (
+              <span className="rounded bg-gradient-to-r from-amber-400 to-orange-500 px-2.5 py-0.5 font-black uppercase tracking-wider text-black shadow-sm">
+                FREE WITH ADS · 720P
+              </span>
+            )}
             <span className="rounded border border-white/25 bg-white/5 px-2 py-0.5 font-bold uppercase tracking-wider text-white/80">
               {isSeries ? "Series" : "Movie"}
             </span>
@@ -1198,8 +1228,23 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
               </span>
             )}
             <span className="rounded border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 font-semibold text-purple-300">
-              HD · English · [CC]
+              {isSubscribed ? "4K UHD · English · [CC]" : "HD Standard · English · [CC]"}
             </span>
+            {!isSubscribed ? (
+              <button
+                type="button"
+                onClick={openSubscriptionModal}
+                className="inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 font-bold text-amber-300 hover:bg-amber-400/20 transition"
+                title="Cross-device sync, offline downloads, and ad-free 4K require a paid plan"
+              >
+                <Lock size={10} />
+                <span>Cloud Sync · VIP</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300">
+                <Check size={10} /> Cloud Sync Active
+              </span>
+            )}
           </div>
 
           {/* Title Header */}
@@ -1277,10 +1322,69 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
                 <span>Report</span>
               </button>
               <ShareButton name={currentTitleName} />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!isSubscribed) {
+                    openSubscriptionModal();
+                    return;
+                  }
+                  if (isDownloaded(slug, episodeId)) return;
+                  setWatchDownloading(true);
+                  await saveToDevice({
+                    slug,
+                    name: currentTitleName,
+                    posterUrl: detail?.posterUrl || playback?.posterUrl || undefined,
+                    episodeId,
+                    episodeName,
+                  });
+                  setTimeout(() => setWatchDownloading(false), 700);
+                }}
+                className={cn(
+                  "inline-flex h-10 items-center justify-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition active:scale-95",
+                  !isSubscribed
+                    ? "border-amber-400/35 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20"
+                    : isDownloaded(slug, episodeId)
+                    ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
+                    : "border-white/25 bg-white/10 text-white hover:border-white/50 hover:bg-white/20"
+                )}
+                title={
+                  isSubscribed
+                    ? "Save title for offline playback"
+                    : "Offline downloads are disabled on free accounts. Click to upgrade."
+                }
+                data-testid="button-watch-download"
+              >
+                {isSubscribed ? (
+                  <Download size={14} className={watchDownloading ? "animate-bounce" : ""} />
+                ) : (
+                  <Lock size={13} className="text-amber-300" />
+                )}
+                <span>
+                  {!isSubscribed
+                    ? "Download · VIP"
+                    : isDownloaded(slug, episodeId)
+                    ? "Saved Offline ✓"
+                    : watchDownloading
+                    ? "Saving..."
+                    : "Download"}
+                </span>
+              </button>
+              {!isSubscribed && (
+                <button
+                  type="button"
+                  onClick={openSubscriptionModal}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-4 text-xs font-black text-black shadow-lg hover:brightness-105 active:scale-95 transition"
+                  data-testid="button-watch-upgrade"
+                >
+                  <Sparkles size={14} />
+                  <span>Go Ad-Free &amp; 4K</span>
+                </button>
+              )}
             </div>
 
             {/* Autoplay next toggle switch - cleanly aligned */}
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer select-none" data-testid="control-autoplay">
                 <input
                   type="checkbox"
@@ -1290,6 +1394,21 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
                 />
                 <span className="font-medium">Autoplay next</span>
               </label>
+              {!isSubscribed ? (
+                <button
+                  type="button"
+                  onClick={openSubscriptionModal}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-white/65 hover:border-amber-400/40 hover:text-amber-200 transition"
+                  title="Free autoplay includes commercial breaks. Upgrade for uninterrupted marathon playback."
+                >
+                  <Lock size={10} className="text-amber-400" />
+                  <span>Ad-Free Queue (VIP)</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[10px] font-bold text-emerald-300">
+                  <Zap size={10} /> Priority Queue Active
+                </span>
+              )}
               {countdownSeconds !== null && nextTarget && (
                 <div className="flex items-center gap-2 rounded-full bg-amber-400/15 border border-amber-400/30 px-3 py-1 text-xs text-amber-300" role="status" aria-live="polite" data-testid="status-autoplay-countdown">
                   <span>Next in <strong>{countdownSeconds}s</strong></span>
@@ -1365,6 +1484,7 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   );
 }
 function MyListPage() {
+  const { isSubscribed, openSubscriptionModal } = useSubscription();
   const { data: sessionData } = authClient.useSession();
   const userId = (sessionData as unknown as { user?: { id?: string } } | null)?.user?.id;
   const userScope = getUserScopeId(userId);
@@ -1390,7 +1510,17 @@ function MyListPage() {
     localStorage.setItem(listKey, JSON.stringify(n));
     window.dispatchEvent(new Event("ff_list_updated"));
   }
-  return <Shell><Heading eyebrow="Your FamilyFlix" title="My list" description="A private list scoped to your account and active device session." />
+  return <Shell><Heading eyebrow="Your FamilyFlix" title="My list" description={isSubscribed ? "Unlimited saved titles & cross-device synced watchlist." : `Free accounts include up to ${FREE_MY_LIST_LIMIT} saved titles on this device (${slugs.length}/${FREE_MY_LIST_LIMIT} used).`} />
+    {!isSubscribed && (
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs text-amber-200">
+        <span>
+          <strong>Free Plan List:</strong> {slugs.length} of {FREE_MY_LIST_LIMIT} saved slots used. Upgrade for unlimited lists, custom collections &amp; cross-device sync.
+        </span>
+        <button type="button" onClick={openSubscriptionModal} className="rounded-full bg-amber-400 px-3.5 py-1.5 text-[11px] font-black text-black hover:bg-amber-300 transition">
+          Unlock Unlimited Lists
+        </button>
+      </div>
+    )}
     {catalog.isLoading ? <LoadingGrid /> : catalog.isError ? <ErrorBox message={errorText(catalog.error)} retry={() => catalog.refetch()} /> : saved.length ? <><TitleCards titles={saved} /><div style={{ marginTop: 18 }}>{saved.map(t => <button key={t.slug} onClick={() => remove(t.slug)} className="quiet-button" data-testid={`button-remove-saved-${t.id}`}>Remove {t.name}</button>)}</div></> : <Empty title="Your list is ready when you are" icon={<Bookmark size={19} />}>Save a title to keep it close. Your list only includes titles currently present in the approved catalog.</Empty>}
   </Shell>;
 }
@@ -2122,6 +2252,46 @@ export default function App() {
       setLocation(target);
     }
   }, [location, setLocation]);
+
+  useEffect(() => {
+    const preventContext = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    };
+    const preventDrag = (e: DragEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName;
+      if (tag === "IMG" || tag === "VIDEO" || tag === "SVG" || tag === "A") {
+        e.preventDefault();
+      }
+    };
+    const preventInspectKeys = (e: KeyboardEvent) => {
+      const key = (e.key || "").toUpperCase();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      if (
+        key === "F12" ||
+        (ctrlOrMeta && e.shiftKey && (key === "I" || key === "J" || key === "C")) ||
+        (ctrlOrMeta && !e.shiftKey && key === "U") ||
+        (e.metaKey && e.altKey && (key === "I" || key === "J" || key === "C" || key === "U"))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("contextmenu", preventContext, { capture: true });
+    document.addEventListener("contextmenu", preventContext, { capture: true });
+    document.addEventListener("dragstart", preventDrag, { capture: true });
+    window.addEventListener("keydown", preventInspectKeys, { capture: true });
+    return () => {
+      window.removeEventListener("contextmenu", preventContext, { capture: true });
+      document.removeEventListener("contextmenu", preventContext, { capture: true });
+      document.removeEventListener("dragstart", preventDrag, { capture: true });
+      window.removeEventListener("keydown", preventInspectKeys, { capture: true });
+    };
+  }, []);
+
   return (
     <SubscriptionProvider>
       <ProfileProvider>

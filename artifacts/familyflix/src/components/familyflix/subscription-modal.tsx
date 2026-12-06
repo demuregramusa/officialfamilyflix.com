@@ -56,39 +56,34 @@ export function SubscriptionModal() {
 
   const perks = [
     {
+      icon: <Download size={18} className="text-blue-400" />,
+      title: "Offline Downloads & Save to Device",
+      desc: "Disabled on free accounts — unlock full offline movie & episode downloads on any device.",
+    },
+    {
       icon: <Zap size={18} className="text-amber-400" />,
-      title: "100% Ad-Free Streaming",
-      desc: "Zero commercial pre-rolls or mid-roll ad interruptions.",
+      title: "100% Ad-Free Viewing",
+      desc: "Skip every scheduled pre-roll and mid-roll commercial break automatically.",
     },
     {
       icon: <Tv size={18} className="text-purple-400" />,
-      title: "Uncapped 4K Ultra-HD Quality",
-      desc: "Full 1080p & 4K bitrate without bandwidth throttling.",
+      title: "Full HD 1080p, 4K & High-Bitrate",
+      desc: "Unlock uncapped 1080p Full HD & 4K Ultra-HD streams (free accounts stream standard 720p HD).",
     },
     {
-      icon: <Download size={18} className="text-blue-400" />,
-      title: "Save to Device (Offline Mode)",
-      desc: "Download and stream your favorite films and TV episodes anywhere.",
+      icon: <BadgeCheck size={18} className="text-emerald-400" />,
+      title: "Cross-Device Cloud Sync (Platform & Sync)",
+      desc: "Sync watch progress, queues, and playback continuity across all devices via Platform & Sync.",
     },
     {
-      icon: <CalendarCheck size={18} className="text-emerald-400" />,
-      title: "Pre-Order Upcoming Titles",
-      desc: "Reserve early access and get notified when new titles drop.",
-    },
-    {
-      icon: <BadgeCheck size={18} className="text-amber-300" />,
-      title: "Verified Member Badge",
-      desc: "Automatic golden verification checkmark on your profile and reviews.",
-    },
-    {
-      icon: <Sparkles size={18} className="text-pink-400" />,
-      title: "3D Human Avatars & Covers",
-      desc: "Exclusive access to 3D studio avatars and cinematic banner covers.",
+      icon: <CalendarCheck size={18} className="text-amber-300" />,
+      title: "Unlimited My List & Priority Autoplay",
+      desc: "Remove the 10-title free list cap, unlock advanced history controls, and stream uninterrupted marathons.",
     },
     {
       icon: <Bot size={18} className="text-indigo-400" />,
-      title: "AI Voice Movie Concierge",
-      desc: "Conversational AI with natural human voice to search and play titles instantly.",
+      title: "AI Voice Concierge & 3D Avatars",
+      desc: "Priority natural voice recommendations, early access pre-orders, and custom studio avatars.",
     },
   ];
 
@@ -143,14 +138,14 @@ export function SubscriptionModal() {
     e.preventDefault();
     setPromoError("");
     const trimmed = promoCode.trim().toUpperCase();
-    if (["VIP2026", "FAMILYFLIX", "ADMIN", "FREEPASS", "TUBI", "STREAM"].includes(trimmed) || trimmed.length >= 3) {
+    if (["VIP2026", "DEMUREVIP2026"].includes(trimmed)) {
       setPromoSuccess(true);
       setTimeout(() => {
         upgradeToVIP();
         setPromoSuccess(false);
       }, 700);
     } else {
-      setPromoError("Please enter a valid VIP code (e.g. VIP2026)");
+      setPromoError("Invalid promo code. Please subscribe via PayPal or Whop.");
     }
   };
 

@@ -604,15 +604,43 @@ export function AccountSettingsPage() {
         <div className="rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-xl max-w-2xl">
           <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-5">
             <div>
-              <h3 className="text-base font-bold text-white">Offline Downloads ({offlineDownloads.length})</h3>
-              <p className="text-xs text-white/50">Titles saved to your device for offline streaming without internet.</p>
+              <h3 className="text-base font-bold text-white">
+                Offline Downloads {isSubscribed ? `(${offlineDownloads.length})` : "(Paid Plan Only)"}
+              </h3>
+              <p className="text-xs text-white/50">
+                {isSubscribed
+                  ? "Titles saved to your device for offline streaming without internet."
+                  : "Offline video downloads are disabled on free accounts. Upgrade to FamilyFlix VIP to unlock offline downloads."}
+              </p>
             </div>
-            <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300 border border-emerald-500/30">
-              Offline Ready
-            </span>
+            {isSubscribed ? (
+              <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-xs font-bold text-emerald-300 border border-emerald-500/30">
+                Offline Ready
+              </span>
+            ) : (
+              <span className="rounded-full bg-amber-400/15 px-2.5 py-1 text-xs font-bold text-amber-300 border border-amber-400/30">
+                VIP Required
+              </span>
+            )}
           </div>
 
-          {offlineDownloads.length > 0 ? (
+          {!isSubscribed ? (
+            <div className="text-center py-8 space-y-3">
+              <Download size={32} className="mx-auto text-amber-400/70" />
+              <p className="text-sm font-bold text-white">Offline Downloads Locked on Free Plan</p>
+              <p className="text-xs text-white/55 max-w-md mx-auto">
+                Free accounts support online ad-supported streaming only. Upgrade to unlock offline downloads, ad-free viewing, 1080p/4K streams, and cross-device cloud sync.
+              </p>
+              <button
+                type="button"
+                onClick={openSubscriptionModal}
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-5 py-2.5 text-xs font-black text-black shadow-lg hover:brightness-105 transition"
+              >
+                <Sparkles size={14} />
+                <span>Upgrade to Unlock Downloads</span>
+              </button>
+            </div>
+          ) : offlineDownloads.length > 0 ? (
             <div className="space-y-3">
               {offlineDownloads.map((item) => (
                 <div
@@ -654,7 +682,7 @@ export function AccountSettingsPage() {
           ) : (
             <div className="text-center py-8">
               <Download size={32} className="mx-auto text-white/20 mb-2" />
-              <p className="text-xs text-white/50">No titles downloaded yet. Use the "Save to Device" button on any movie or TV episode.</p>
+              <p className="text-xs text-white/50">No titles downloaded yet. Use the "Download" button on any movie or TV episode.</p>
             </div>
           )}
         </div>

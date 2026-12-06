@@ -42,12 +42,12 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
   icons: {
     icon: [
-      { url: "/favicon.ico?v=20261205", sizes: "any" },
-      { url: "/favicon-32x32.png?v=20261205", type: "image/png", sizes: "32x32" },
-      { url: "/favicon-16x16.png?v=20261205", type: "image/png", sizes: "16x16" },
-      { url: "/icon.svg?v=20261205", type: "image/svg+xml" },
+      { url: "/favicon.ico?v=20261205-3d", sizes: "any" },
+      { url: "/favicon-32x32.png?v=20261205-3d", type: "image/png", sizes: "32x32" },
+      { url: "/favicon-16x16.png?v=20261205-3d", type: "image/png", sizes: "16x16" },
+      { url: "/icon.svg?v=20261205-3d", type: "image/svg+xml" },
     ],
-    apple: [{ url: "/apple-touch-icon.png?v=20261205", sizes: "180x180" }],
+    apple: [{ url: "/apple-touch-icon.png?v=20261205-3d", sizes: "180x180" }],
   },
   openGraph: {
     type: "website",
@@ -56,13 +56,13 @@ export const metadata: Metadata = {
     siteName: site.name,
     title: `${site.name} — Free Movies & TV Shows`,
     description: site.description,
-    images: [{ url: "/og-image.jpg?v=20261205", width: 1200, height: 630, alt: site.name }],
+    images: [{ url: "/og-image.jpg?v=20261205-3d", width: 1200, height: 630, alt: site.name }],
   },
   twitter: {
     card: "summary_large_image",
     title: `${site.name} — Free Movies & TV Shows`,
     description: site.description,
-    images: ["/og-image.jpg?v=20261205"],
+    images: ["/og-image.jpg?v=20261205-3d"],
   },
   robots: {
     index: true,
