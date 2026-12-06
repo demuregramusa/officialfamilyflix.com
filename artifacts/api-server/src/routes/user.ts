@@ -7,6 +7,8 @@ import { getRequestSession, requireSession } from "../lib/auth-middleware";
 const router = Router();
 
 router.get("/user/preferences", requireSession, async (_request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   const session = response.locals.session;
   const [record] = await db
     .select({
@@ -20,6 +22,8 @@ router.get("/user/preferences", requireSession, async (_request, response) => {
 });
 
 router.put("/user/preferences", requireSession, async (request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   const parsed = SaveUserPreferencesBody.safeParse(request.body);
   if (!parsed.success) {
     response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid preferences." });
@@ -72,8 +76,10 @@ const globalSubscribers = new Set<string>();
 const globalPreOrders = new Map<string, Set<string>>(); // userId -> Set of slugs
 
 router.get("/user/subscription", async (request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   const session = await getRequestSession(request).catch(() => null);
-  const isAdmin = session?.user?.role === "admin" || session?.user?.email?.toLowerCase() === "iam23yhb@gmail.com";
+  const isAdmin = session?.user?.role === "admin";
   const isPremium = isAdmin || Boolean(session?.user?.id && (globalSubscribers.has(session.user.id) || session.user.role === "premium"));
 
   response.json({
@@ -92,6 +98,8 @@ router.get("/user/subscription", async (request, response) => {
 });
 
 router.post("/user/subscription/upgrade", requireSession, async (request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   const session = response.locals.session;
   globalSubscribers.add(session.user.id);
 
@@ -111,6 +119,8 @@ router.post("/user/subscription/upgrade", requireSession, async (request, respon
 });
 
 router.get("/user/pre-orders", requireSession, async (_request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   const session = response.locals.session;
   const userOrders = Array.from(globalPreOrders.get(session.user.id) || []);
   response.json({ items: userOrders });

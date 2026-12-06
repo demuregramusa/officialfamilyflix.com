@@ -393,6 +393,7 @@
     "artifacts/familyflix/src/lib/site.ts",
     "artifacts/familyflix/src/lib/subscription-context.tsx",
     "artifacts/familyflix/src/lib/trailer.ts",
+    "artifacts/familyflix/src/lib/user-scope.ts",
     "artifacts/familyflix/src/lib/user.ts",
     "artifacts/familyflix/src/lib/utils.ts",
     "artifacts/familyflix/src/lib/video/cloudflare.ts",

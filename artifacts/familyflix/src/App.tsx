@@ -100,6 +100,7 @@ import { DeveloperBilling } from "@/components/developer/developer-billing";
 import { DeveloperCredits } from "@/components/developer/developer-credits";
 import { DeveloperDocs } from "@/components/developer/developer-docs";
 import { AdminDeveloperManager } from "@/components/familyflix/admin-developer-manager";
+import { getUserScopeId, resetSessionClientState } from "@/lib/user-scope";
 
 const genres = ["Adventure", "Animation", "Comedy", "Documentary", "Drama", "Family", "Fantasy", "History", "Mystery", "Music", "Science fiction"];
 const inputClass = "field";
@@ -693,12 +694,24 @@ function DetailPage({ slug }: { slug: string }) {
     saveToDevice,
   } = useSubscription();
 
-  const [saved, setSaved] = useState(() => { try { return JSON.parse(localStorage.getItem("ff-list") || "[]").includes(slug); } catch { return false; } });
+  const { data: sessionData } = authClient.useSession();
+  const detailUserId = (sessionData as unknown as { user?: { id?: string } } | null)?.user?.id;
+  const userScope = getUserScopeId(detailUserId);
+  const listKey = `ff-list:${userScope}`;
+
+  const [saved, setSaved] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(listKey) || "[]").includes(slug); } catch { return false; }
+  });
+  useEffect(() => {
+    try { setSaved(JSON.parse(localStorage.getItem(listKey) || "[]").includes(slug)); } catch { setSaved(false); }
+  }, [listKey, slug]);
+
   function toggleSaved() {
     let slugs: string[] = [];
-    try { slugs = JSON.parse(localStorage.getItem("ff-list") || "[]"); } catch { slugs = []; }
+    try { slugs = JSON.parse(localStorage.getItem(listKey) || "[]"); } catch { slugs = []; }
     const next = saved ? slugs.filter(s => s !== slug) : [...new Set([...slugs, slug])];
-    localStorage.setItem("ff-list", JSON.stringify(next));
+    localStorage.setItem(listKey, JSON.stringify(next));
+    window.dispatchEvent(new Event("ff_list_updated"));
     setSaved(!saved);
   }
 
@@ -990,9 +1003,12 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
     titles: movies.data ?? [],
   });
 
+  const userScope = getUserScopeId(userId);
+  const listKey = `ff-list:${userScope}`;
+
   const savedLocalProgress = useMemo(() => {
-    return getSavedWatchProgress(activeProfile.id, slug, episodeId);
-  }, [activeProfile.id, slug, episodeId]);
+    return getSavedWatchProgress(activeProfile.id, slug, episodeId, userScope);
+  }, [activeProfile.id, slug, episodeId, userScope]);
 
   const effectiveInitialTime = (progress?.progressSeconds && progress.progressSeconds > 0)
     ? progress.progressSeconds
@@ -1011,14 +1027,18 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   }, [movies.data, slug]);
 
   const [saved, setSaved] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("ff-list") || "[]").includes(slug); } catch { return false; }
+    try { return JSON.parse(localStorage.getItem(listKey) || "[]").includes(slug); } catch { return false; }
   });
+  useEffect(() => {
+    try { setSaved(JSON.parse(localStorage.getItem(listKey) || "[]").includes(slug)); } catch { setSaved(false); }
+  }, [listKey, slug]);
 
   function toggleSaved() {
     let slugs: string[] = [];
-    try { slugs = JSON.parse(localStorage.getItem("ff-list") || "[]"); } catch { slugs = []; }
+    try { slugs = JSON.parse(localStorage.getItem(listKey) || "[]"); } catch { slugs = []; }
     const next = saved ? slugs.filter(s => s !== slug) : [...new Set([...slugs, slug])];
-    localStorage.setItem("ff-list", JSON.stringify(next));
+    localStorage.setItem(listKey, JSON.stringify(next));
+    window.dispatchEvent(new Event("ff_list_updated"));
     setSaved(!saved);
   }
 
@@ -1030,7 +1050,6 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
     const durationSeconds = Math.max(1, Math.min(Math.floor(duration), 86400));
     const progressSeconds = Math.min(Math.floor(currentTime), durationSeconds);
 
-    // Save locally for active profile
     saveWatchProgress(activeProfile.id, {
       slug,
       name: detail?.name || currentTitleName,
@@ -1042,7 +1061,7 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
       episodeName: episodeName || undefined,
       rating: detail?.rating || undefined,
       genres: detail?.genres || [],
-    });
+    }, userScope);
 
     // Cross-platform sync to database when logged in
     if (userId) {
@@ -1090,10 +1109,7 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
 
   useEffect(() => {
     if (previousUserIdRef.current !== userId) {
-      queryClient.removeQueries({
-        predicate: query => typeof query.queryKey[0] === "string" &&
-          query.queryKey[0].includes("/progress"),
-      });
+      resetSessionClientState(queryClient);
       previousUserIdRef.current = userId;
     }
   }, [queryClient, userId]);
@@ -1349,21 +1365,45 @@ function WatchPage({ slug, episodeId }: { slug: string; episodeId?: string }) {
   );
 }
 function MyListPage() {
-  const [slugs, setSlugs] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("ff-list") || "[]"); } catch { return []; } });
+  const { data: sessionData } = authClient.useSession();
+  const userId = (sessionData as unknown as { user?: { id?: string } } | null)?.user?.id;
+  const userScope = getUserScopeId(userId);
+  const listKey = `ff-list:${userScope}`;
+
+  const [slugs, setSlugs] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(listKey) || "[]"); } catch { return []; }
+  });
+  useEffect(() => {
+    const sync = () => {
+      try { setSlugs(JSON.parse(localStorage.getItem(listKey) || "[]")); } catch { setSlugs([]); }
+    };
+    sync();
+    window.addEventListener("ff_list_updated", sync);
+    return () => window.removeEventListener("ff_list_updated", sync);
+  }, [listKey]);
+
   const catalog = useListPublicTitles({ limit: 100 });
   const saved = catalog.data?.filter(t => slugs.includes(t.slug)) ?? [];
-  function remove(slug: string) { const n = slugs.filter(s => s !== slug); setSlugs(n); localStorage.setItem("ff-list", JSON.stringify(n)); }
-  return <Shell><Heading eyebrow="Your FamilyFlix" title="My list" description="A private list on this device. Sign in to sync preferences with your DemureGram account." />
+  function remove(slug: string) {
+    const n = slugs.filter(s => s !== slug);
+    setSlugs(n);
+    localStorage.setItem(listKey, JSON.stringify(n));
+    window.dispatchEvent(new Event("ff_list_updated"));
+  }
+  return <Shell><Heading eyebrow="Your FamilyFlix" title="My list" description="A private list scoped to your account and active device session." />
     {catalog.isLoading ? <LoadingGrid /> : catalog.isError ? <ErrorBox message={errorText(catalog.error)} retry={() => catalog.refetch()} /> : saved.length ? <><TitleCards titles={saved} /><div style={{ marginTop: 18 }}>{saved.map(t => <button key={t.slug} onClick={() => remove(t.slug)} className="quiet-button" data-testid={`button-remove-saved-${t.id}`}>Remove {t.name}</button>)}</div></> : <Empty title="Your list is ready when you are" icon={<Bookmark size={19} />}>Save a title to keep it close. Your list only includes titles currently present in the approved catalog.</Empty>}
   </Shell>;
 }
 function AuthPage({ signup = false }: { signup?: boolean }) {
   const [, navigate] = useLocation();
+  const qc = useQueryClient();
   const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false); const [message, setMessage] = useState("");
   async function submit(e: FormEvent) { e.preventDefault(); setPending(true); setMessage(""); try {
+    resetSessionClientState(qc);
     const result = signup ? await authClient.signUp.email({ name, email, password }) : await authClient.signIn.email({ email, password, rememberMe: true });
     if (result.error) throw new Error(result.error.message || "Account request could not be completed.");
+    resetSessionClientState(qc);
     navigate(signup ? "/onboarding" : "/");
   } catch (e) { setMessage(errorText(e)); } finally { setPending(false); } }
   return <Shell><div className="split" style={{ maxWidth: 900, margin: "25px auto" }}><div className="panel" style={{ padding: 30 }}><Brand /><h1 style={{ font: "800 36px var(--font-display)", letterSpacing: "-.06em", margin: "35px 0 8px" }}>{signup ? "Make room for stories." : "Welcome back."}</h1><p className="helper">Use your DemureGram account to save preferences and your watch list. FamilyFlix is a catalog—not a claim of ownership over the films listed here.</p><div className="notice" style={{ marginTop: 28 }}><ShieldCheck size={17} /><span>Rights details stay visible before playback. Only server-approved streams can play.</span></div></div>

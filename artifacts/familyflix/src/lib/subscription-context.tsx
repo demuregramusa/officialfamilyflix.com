@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { authClient } from "./auth-client";
+import { getUserScopeId, purgeLegacyUnscopedStorage } from "./user-scope";
 
 export interface OfflineDownloadItem {
   slug: string;
@@ -41,34 +42,43 @@ export interface SubscriptionContextType {
 
 const SubscriptionContext = createContext<SubscriptionContextType | null>(null);
 
-const STORAGE_KEY = "familyflix_vip_tier";
-const PREORDERS_KEY = "familyflix_user_preorders";
-const DOWNLOADS_KEY = "familyflix_offline_downloads";
-const VOICE_KEY = "familyflix_voice_chat_enabled";
-const HUMAN_VOICE_KEY = "familyflix_human_voice_selection";
+const VOICE_KEY_PREFIX = "familyflix_voice_chat_enabled";
+const HUMAN_VOICE_KEY_PREFIX = "familyflix_human_voice_selection";
+
+function scopedKey(prefix: string, userScope: string): string {
+  return `${prefix}:${userScope}`;
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export function SubscriptionProvider({ children }: { children: React.ReactNode }) {
   const { data: session } = authClient.useSession();
+  const userId = (session as unknown as { user?: { id?: string; role?: string } } | null)?.user?.id;
+  const userScope = getUserScopeId(userId);
   const [isModalOpen, setIsModalOpen] = useState(false);
+
   const [voiceChatEnabled, setVoiceChatEnabledState] = useState<boolean>(() => {
-    try {
-      const stored = localStorage.getItem(VOICE_KEY);
-      return stored !== null ? JSON.parse(stored) : true;
-    } catch {
-      return true;
-    }
+    purgeLegacyUnscopedStorage();
+    return readJson<boolean>(scopedKey(VOICE_KEY_PREFIX, userScope), true);
   });
 
   const setVoiceChatEnabled = useCallback((enabled: boolean) => {
     setVoiceChatEnabledState(enabled);
     try {
-      localStorage.setItem(VOICE_KEY, JSON.stringify(enabled));
+      localStorage.setItem(scopedKey(VOICE_KEY_PREFIX, userScope), JSON.stringify(enabled));
     } catch {}
-  }, []);
+  }, [userScope]);
 
   const [humanVoice, setHumanVoiceState] = useState<string>(() => {
     try {
-      return localStorage.getItem(HUMAN_VOICE_KEY) || "emma";
+      return localStorage.getItem(scopedKey(HUMAN_VOICE_KEY_PREFIX, userScope)) || "emma";
     } catch {
       return "emma";
     }
@@ -77,18 +87,15 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
   const setHumanVoice = useCallback((v: string) => {
     setHumanVoiceState(v);
     try {
-      localStorage.setItem(HUMAN_VOICE_KEY, v);
+      localStorage.setItem(scopedKey(HUMAN_VOICE_KEY_PREFIX, userScope), v);
     } catch {}
-  }, []);
+  }, [userScope]);
 
-  // Admin user iam23yhb@gmail.com or role admin is automatically VIP
-  const isAdmin =
-    session?.user?.role === "admin" ||
-    session?.user?.email?.toLowerCase() === "iam23yhb@gmail.com";
+  const isAdmin = session?.user?.role === "admin";
 
   const [localSubscribed, setLocalSubscribed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY) === "premium";
+      return localStorage.getItem(scopedKey("familyflix_vip_tier", userScope)) === "premium";
     } catch {
       return false;
     }
@@ -97,69 +104,90 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
   const isSubscribed = isAdmin || localSubscribed;
   const tier: "free" | "premium" = isSubscribed ? "premium" : "free";
 
-  const [preOrders, setPreOrders] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem(PREORDERS_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [preOrders, setPreOrders] = useState<string[]>(() =>
+    readJson<string[]>(scopedKey("familyflix_user_preorders", userScope), [])
+  );
 
-  const [offlineDownloads, setOfflineDownloads] = useState<OfflineDownloadItem[]>(() => {
-    try {
-      const stored = localStorage.getItem(DOWNLOADS_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [offlineDownloads, setOfflineDownloads] = useState<OfflineDownloadItem[]>(() =>
+    readJson<OfflineDownloadItem[]>(scopedKey("familyflix_offline_downloads", userScope), [])
+  );
 
-  // Sync with backend subscription endpoint if available
+  // Sync cleanly per userScope & reset whenever user switches or signs out
   useEffect(() => {
-    if (session?.user) {
-      fetch("/api/user/subscription")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (data?.isSubscribed) {
-            setLocalSubscribed(true);
-            try {
-              localStorage.setItem(STORAGE_KEY, "premium");
-            } catch {}
-          }
-        })
-        .catch(() => {});
-
-      fetch("/api/user/pre-orders")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (Array.isArray(data?.items)) {
-            setPreOrders(data.items);
-            try {
-              localStorage.setItem(PREORDERS_KEY, JSON.stringify(data.items));
-            } catch {}
-          }
-        })
-        .catch(() => {});
+    purgeLegacyUnscopedStorage();
+    setVoiceChatEnabledState(readJson<boolean>(scopedKey(VOICE_KEY_PREFIX, userScope), true));
+    try {
+      setHumanVoiceState(localStorage.getItem(scopedKey(HUMAN_VOICE_KEY_PREFIX, userScope)) || "emma");
+    } catch {
+      setHumanVoiceState("emma");
     }
-  }, [session?.user]);
+
+    if (!session?.user) {
+      setLocalSubscribed(false);
+      setPreOrders([]);
+      setOfflineDownloads([]);
+      return;
+    }
+
+    try {
+      setLocalSubscribed(localStorage.getItem(scopedKey("familyflix_vip_tier", userScope)) === "premium");
+    } catch {
+      setLocalSubscribed(false);
+    }
+    setPreOrders(readJson<string[]>(scopedKey("familyflix_user_preorders", userScope), []));
+    setOfflineDownloads(readJson<OfflineDownloadItem[]>(scopedKey("familyflix_offline_downloads", userScope), []));
+
+    let cancelled = false;
+    fetch("/api/user/subscription", { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const serverSub = Boolean(data.isSubscribed);
+        setLocalSubscribed(serverSub);
+        try {
+          if (serverSub) {
+            localStorage.setItem(scopedKey("familyflix_vip_tier", userScope), "premium");
+          } else {
+            localStorage.removeItem(scopedKey("familyflix_vip_tier", userScope));
+          }
+        } catch {}
+      })
+      .catch(() => {});
+
+    fetch("/api/user/pre-orders", { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data?.items)) {
+          setPreOrders(data.items);
+          try {
+            localStorage.setItem(scopedKey("familyflix_user_preorders", userScope), JSON.stringify(data.items));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user, userScope]);
 
   const upgradeToVIP = useCallback(() => {
     setLocalSubscribed(true);
     try {
-      localStorage.setItem(STORAGE_KEY, "premium");
+      localStorage.setItem(scopedKey("familyflix_vip_tier", userScope), "premium");
     } catch {}
-    fetch("/api/user/subscription/upgrade", { method: "POST" }).catch(() => {});
+    fetch("/api/user/subscription/upgrade", { method: "POST", credentials: "include" }).catch(() => {});
     setIsModalOpen(false);
-  }, []);
+  }, [userScope]);
 
   const cancelVIP = useCallback(() => {
-    if (isAdmin) return; // Admin remains VIP
+    if (isAdmin) return;
     setLocalSubscribed(false);
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(scopedKey("familyflix_vip_tier", userScope));
     } catch {}
-  }, [isAdmin]);
+  }, [isAdmin, userScope]);
 
   const isPreOrdered = useCallback(
     (slug: string) => preOrders.includes(slug),
@@ -172,22 +200,23 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       let updated: string[];
       if (exists) {
         updated = preOrders.filter((s) => s !== slug);
-        fetch(`/api/user/pre-orders/${encodeURIComponent(slug)}`, { method: "DELETE" }).catch(() => {});
+        fetch(`/api/user/pre-orders/${encodeURIComponent(slug)}`, { method: "DELETE", credentials: "include" }).catch(() => {});
       } else {
         updated = [...preOrders, slug];
         fetch("/api/user/pre-orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify({ slug, titleName }),
         }).catch(() => {});
       }
       setPreOrders(updated);
       try {
-        localStorage.setItem(PREORDERS_KEY, JSON.stringify(updated));
+        localStorage.setItem(scopedKey("familyflix_user_preorders", userScope), JSON.stringify(updated));
       } catch {}
       return !exists;
     },
-    [preOrders]
+    [preOrders, userScope]
   );
 
   const isDownloaded = useCallback(
@@ -204,7 +233,6 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       const existing = offlineDownloads.filter(
         (d) => !(d.slug === item.slug && (item.episodeId ? d.episodeId === item.episodeId : !d.episodeId))
       );
-      // Realistic estimated bundle size based on 1080p offline stream (600MB - 1.4GB)
       const randomMb = Math.floor(Math.random() * 500) + 750;
       const newItem: OfflineDownloadItem = {
         ...item,
@@ -214,10 +242,10 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       const updated = [newItem, ...existing];
       setOfflineDownloads(updated);
       try {
-        localStorage.setItem(DOWNLOADS_KEY, JSON.stringify(updated));
+        localStorage.setItem(scopedKey("familyflix_offline_downloads", userScope), JSON.stringify(updated));
       } catch {}
     },
-    [offlineDownloads]
+    [offlineDownloads, userScope]
   );
 
   const removeDownload = useCallback(
@@ -227,10 +255,10 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
       );
       setOfflineDownloads(updated);
       try {
-        localStorage.setItem(DOWNLOADS_KEY, JSON.stringify(updated));
+        localStorage.setItem(scopedKey("familyflix_offline_downloads", userScope), JSON.stringify(updated));
       } catch {}
     },
-    [offlineDownloads]
+    [offlineDownloads, userScope]
   );
 
   return (

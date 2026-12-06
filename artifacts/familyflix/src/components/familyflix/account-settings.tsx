@@ -26,12 +26,14 @@ import { useSubscription } from "@/lib/subscription-context";
 import { AvatarPickerModal } from "@/components/familyflix/avatar-picker-modal";
 import { HUMAN_VOICES } from "./ai-assistant-modal";
 import { clearAllWatchProgress } from "@/components/familyflix/continue-watching-row";
+import { getUserScopeId, resetSessionClientState } from "@/lib/user-scope";
 import { cn } from "@/lib/utils";
 
 export function AccountSettingsPage() {
   const { data: sessionData } = authClient.useSession();
   const session = sessionData as unknown as { user?: { id?: string; name?: string; email?: string; role?: string } } | null | undefined;
   const user = session?.user;
+  const userScope = getUserScopeId(user?.id);
   const { profiles, activeProfile, switchProfile, deleteProfile } = useProfile();
   const {
     isSubscribed,
@@ -120,7 +122,7 @@ export function AccountSettingsPage() {
   }
 
   function handleClearHistory() {
-    clearAllWatchProgress(activeProfile.id);
+    clearAllWatchProgress(activeProfile.id, userScope);
     setHistoryCleared(true);
     setTimeout(() => setHistoryCleared(false), 3000);
   }
@@ -128,7 +130,9 @@ export function AccountSettingsPage() {
   function handleClearWatchlist() {
     try {
       localStorage.removeItem("ff-list");
+      localStorage.removeItem(`ff-list:${userScope}`);
       localStorage.removeItem(`ff_watchlist_${activeProfile.id}`);
+      window.dispatchEvent(new Event("ff_list_updated"));
       setWatchlistCleared(true);
       setTimeout(() => setWatchlistCleared(false), 3000);
     } catch {}
@@ -138,10 +142,9 @@ export function AccountSettingsPage() {
     if (deleteConfirmation !== "DELETE") return;
     setDeleteLoading(true);
     try {
-      // Clear all local records
       localStorage.clear();
-      // Call server account deletion endpoint
       await fetch("/api/user/account", { method: "DELETE" }).catch(() => {});
+      resetSessionClientState();
       await authClient.signOut({});
       window.location.href = "/";
     } catch {
@@ -251,6 +254,7 @@ export function AccountSettingsPage() {
             <button
               type="button"
               onClick={async () => {
+                resetSessionClientState();
                 await authClient.signOut({});
                 window.location.href = "/";
               }}

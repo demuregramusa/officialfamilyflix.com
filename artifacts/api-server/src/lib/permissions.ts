@@ -14,6 +14,8 @@ export type Capability =
   | "copyright.manage"
   | "settings.view"
   | "settings.manage"
+  | "ads.view"
+  | "ads.manage"
   | "staff.manage"
   | "audit.view";
 
@@ -31,6 +33,8 @@ const ADMIN_CAPABILITIES = new Set<Capability>([
   "copyright.manage",
   "settings.view",
   "settings.manage",
+  "ads.view",
+  "ads.manage",
   "staff.manage",
   "audit.view",
 ]);
@@ -47,6 +51,10 @@ const MODERATOR_CAPABILITIES = new Set<Capability>([
 
 export function isStaffRole(role: unknown): role is StaffRole {
   return role === "admin" || role === "moderator";
+}
+
+export function isViewerRole(role: unknown): boolean {
+  return !isStaffRole(role);
 }
 
 export function can(role: unknown, capability: Capability): boolean {

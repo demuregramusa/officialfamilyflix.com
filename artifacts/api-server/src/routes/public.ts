@@ -11,12 +11,11 @@ import {
   SavePlaybackProgressBody,
   SavePlaybackProgressParams,
 } from "@workspace/api-zod";
-import { db, playbackProgress, siteSettings } from "@workspace/db";
+import { db, movies, playbackProgress, seriesEpisodes, siteSettings, importedTorrentSources } from "@workspace/db";
 import { getCatalogRows, getEpisodePlaybackForRow, getPlaybackForRow, getPublicCatalogRowBySlug, toPublicTitle, toPublicTitleDetail } from "../lib/catalog";
 import { catalogService } from "../lib/catalog-service";
 import { validatePublicHttpUrl } from "../lib/rights";
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { importedTorrentSources } from "@workspace/db";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   openApprovedTorrentMedia,
   parseSingleByteRange,
@@ -623,6 +622,8 @@ async function readPlaybackProgress(
       : isNull(playbackProgress.episodeId),
   ];
   const [record] = await db.select().from(playbackProgress).where(and(...filters)).limit(1);
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   response.json(progressResponse(record));
 }
 
@@ -680,8 +681,108 @@ async function savePlaybackProgress(
   } catch (err) {
     logger.warn({ err, slug, episodeId }, "Non-fatal playback progress persistence warning");
   }
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
   response.json(progressResponse(values));
 }
+
+router.get("/playback/history", requireSession, async (_request, response): Promise<void> => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const userId = response.locals.session.user.id;
+  const rows = await db
+    .select({
+      progressSeconds: playbackProgress.progressSeconds,
+      durationSeconds: playbackProgress.durationSeconds,
+      updatedAt: playbackProgress.updatedAt,
+      episodeId: playbackProgress.episodeId,
+      slug: movies.slug,
+      name: movies.name,
+      posterUrl: movies.posterUrl,
+      backdropUrl: movies.backdropUrl,
+      rating: movies.rating,
+      episodeName: seriesEpisodes.name,
+      episodeNumber: seriesEpisodes.episodeNumber,
+    })
+    .from(playbackProgress)
+    .innerJoin(movies, and(eq(playbackProgress.movieId, movies.id), eq(movies.status, "published")))
+    .leftJoin(seriesEpisodes, eq(playbackProgress.episodeId, seriesEpisodes.id))
+    .where(eq(playbackProgress.userId, userId))
+    .orderBy(desc(playbackProgress.updatedAt))
+    .limit(40);
+
+  const items = rows
+    .filter((r) => r.durationSeconds > 0 && r.progressSeconds > 10 && r.progressSeconds / r.durationSeconds < 0.95)
+    .slice(0, 20)
+    .map((r) => ({
+      slug: r.slug,
+      name: r.name,
+      posterUrl: r.posterUrl ? r.posterUrl.replace("https://yts.pw/", "https://img.yts.pw/") : undefined,
+      backdropUrl: r.backdropUrl ? r.backdropUrl.replace("https://yts.pw/", "https://img.yts.pw/") : undefined,
+      progressSeconds: r.progressSeconds,
+      durationSeconds: r.durationSeconds,
+      episodeId: r.episodeId || undefined,
+      episodeName: r.episodeName ? (r.episodeNumber ? `E${r.episodeNumber}: ${r.episodeName}` : r.episodeName) : undefined,
+      rating: r.rating || undefined,
+      lastUpdated: r.updatedAt ? new Date(r.updatedAt).getTime() : Date.now(),
+    }));
+
+  response.json({ items });
+});
+
+router.delete("/playback/history", requireSession, async (_request, response): Promise<void> => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const userId = response.locals.session.user.id;
+  await db.delete(playbackProgress).where(eq(playbackProgress.userId, userId));
+  response.json({ success: true });
+});
+
+router.delete("/playback/:slug/progress", requireSession, async (request, response): Promise<void> => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const params = GetPlaybackProgressParams.safeParse(request.params);
+  if (!params.success) {
+    response.status(400).json({ error: "Invalid playback progress request." });
+    return;
+  }
+  const [movie] = await db.select({ id: movies.id }).from(movies).where(eq(movies.slug, params.data.slug)).limit(1);
+  if (movie) {
+    await db
+      .delete(playbackProgress)
+      .where(
+        and(
+          eq(playbackProgress.userId, response.locals.session.user.id),
+          eq(playbackProgress.movieId, movie.id),
+          isNull(playbackProgress.episodeId),
+        ),
+      );
+  }
+  response.json({ success: true });
+});
+
+router.delete("/playback/:slug/episodes/:episodeId/progress", requireSession, async (request, response): Promise<void> => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const params = GetEpisodePlaybackProgressParams.safeParse(request.params);
+  if (!params.success) {
+    response.status(400).json({ error: "Invalid episode progress request." });
+    return;
+  }
+  const [movie] = await db.select({ id: movies.id }).from(movies).where(eq(movies.slug, params.data.slug)).limit(1);
+  if (movie) {
+    await db
+      .delete(playbackProgress)
+      .where(
+        and(
+          eq(playbackProgress.userId, response.locals.session.user.id),
+          eq(playbackProgress.movieId, movie.id),
+          eq(playbackProgress.episodeId, params.data.episodeId),
+        ),
+      );
+  }
+  response.json({ success: true });
+});
 
 router.get("/playback/:slug/progress", requireSession, async (request, response): Promise<void> => {
   const params = GetPlaybackProgressParams.safeParse(request.params);

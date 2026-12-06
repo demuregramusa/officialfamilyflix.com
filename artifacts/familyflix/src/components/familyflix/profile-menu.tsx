@@ -23,6 +23,8 @@ import {
 import { useProfile, type TubiProfile } from "@/lib/profile-context";
 import { authClient } from "@/lib/auth-client";
 import { useSubscription } from "@/lib/subscription-context";
+import { resetSessionClientState } from "@/lib/user-scope";
+import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 
 const AVATAR_COLORS = [
@@ -68,6 +70,7 @@ export function ProfileMenu({
   const [selectedIcon, setSelectedIcon] = useState("user");
 
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
   const { data: sessionData } = authClient.useSession();
   const session = sessionData as unknown as { user?: { name?: string; email?: string; role?: string } } | null | undefined;
   const user = session?.user;
@@ -345,6 +348,7 @@ export function ProfileMenu({
                 <button
                   type="button"
                   onClick={async () => {
+                    resetSessionClientState(queryClient);
                     await authClient.signOut({});
                     setDropdownOpen(false);
                   }}

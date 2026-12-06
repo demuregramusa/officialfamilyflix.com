@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useState, useMemo, type ReactNode } from "react";
+import { authClient } from "./auth-client";
+import { getUserScopeId, purgeLegacyUnscopedStorage } from "./user-scope";
 
 export interface TubiProfile {
   id: string;
@@ -11,26 +13,59 @@ export interface TubiProfile {
   createdAt: number;
 }
 
-const DEFAULT_PROFILES: TubiProfile[] = [
-  {
-    id: "profile-guest",
-    name: "Guest",
-    isKids: false,
-    avatarColor: "linear-gradient(135deg, #7c3aed, #4f46e5)",
-    avatarIcon: "user",
-    avatar: "/avatars/adults/adult-1.png",
-    createdAt: 1,
-  },
-  {
-    id: "profile-kids",
-    name: "Kids",
-    isKids: true,
-    avatarColor: "linear-gradient(135deg, #f59e0b, #ec4899)",
-    avatarIcon: "sparkles",
-    avatar: "/avatars/kids/kid-1.png",
-    createdAt: 2,
-  },
-];
+function buildDefaultProfiles(userScope: string): TubiProfile[] {
+  return [
+    {
+      id: `profile-${userScope}-main`,
+      name: userScope === "guest" ? "Guest" : "Primary",
+      isKids: false,
+      avatarColor: "linear-gradient(135deg, #7c3aed, #4f46e5)",
+      avatarIcon: "user",
+      avatar: "/avatars/adults/adult-1.png",
+      createdAt: 1,
+    },
+    {
+      id: `profile-${userScope}-kids`,
+      name: "Kids",
+      isKids: true,
+      avatarColor: "linear-gradient(135deg, #f59e0b, #ec4899)",
+      avatarIcon: "sparkles",
+      avatar: "/avatars/kids/kid-1.png",
+      createdAt: 2,
+    },
+  ];
+}
+
+function loadScopedProfiles(userScope: string): TubiProfile[] {
+  const defaults = buildDefaultProfiles(userScope);
+  try {
+    const saved = localStorage.getItem(`familyflix:profiles:${userScope}`);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((p: TubiProfile) => {
+          const isKids = Boolean(p.isKids);
+          const needsAvatar = !p.avatar || p.avatar.includes("unsplash.com");
+          return {
+            ...p,
+            avatar: needsAvatar
+              ? (isKids ? "/avatars/kids/kid-1.png" : "/avatars/adults/adult-1.png")
+              : p.avatar,
+          };
+        });
+      }
+    }
+  } catch {}
+  return defaults;
+}
+
+function loadScopedActiveId(userScope: string): string {
+  try {
+    const saved = localStorage.getItem(`familyflix:active-profile-id:${userScope}`);
+    if (saved) return saved;
+  } catch {}
+  return `profile-${userScope}-main`;
+}
 
 interface ProfileContextType {
   profiles: TubiProfile[];
@@ -53,57 +88,42 @@ interface ProfileContextType {
 
 const ProfileContext = createContext<ProfileContextType | null>(null);
 
-const STORAGE_PROFILES = "familyflix:profiles";
-const STORAGE_ACTIVE = "familyflix:active-profile-id";
-
 export function ProfileProvider({ children }: { children: ReactNode }) {
+  const { data: sessionData } = authClient.useSession();
+  const userId = (sessionData as unknown as { user?: { id?: string } } | null)?.user?.id;
+  const userScope = getUserScopeId(userId);
+
   const [profiles, setProfiles] = useState<TubiProfile[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_PROFILES);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((p: TubiProfile) => {
-            const isKids = Boolean(p.isKids);
-            const needsAvatar = !p.avatar || p.avatar.includes("unsplash.com");
-            return {
-              ...p,
-              avatar: needsAvatar
-                ? (isKids ? "/avatars/kids/kid-1.png" : "/avatars/adults/adult-1.png")
-                : p.avatar,
-            };
-          });
-        }
-      }
-    } catch {}
-    return DEFAULT_PROFILES;
+    purgeLegacyUnscopedStorage();
+    return loadScopedProfiles(userScope);
   });
 
-  const [activeId, setActiveId] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_ACTIVE);
-      if (saved) return saved;
-    } catch {}
-    return "profile-guest";
-  });
+  const [activeId, setActiveId] = useState<string>(() => loadScopedActiveId(userScope));
+
+  // Reload isolated profile list whenever user changes
+  useEffect(() => {
+    purgeLegacyUnscopedStorage();
+    setProfiles(loadScopedProfiles(userScope));
+    setActiveId(loadScopedActiveId(userScope));
+  }, [userScope]);
 
   const activeProfile = useMemo(() => {
-    return profiles.find((p) => p.id === activeId) || profiles[0] || DEFAULT_PROFILES[0];
-  }, [profiles, activeId]);
+    return profiles.find((p) => p.id === activeId) || profiles[0] || buildDefaultProfiles(userScope)[0];
+  }, [profiles, activeId, userScope]);
 
   const isKidsMode = Boolean(activeProfile.isKids);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_PROFILES, JSON.stringify(profiles));
+      localStorage.setItem(`familyflix:profiles:${userScope}`, JSON.stringify(profiles));
     } catch {}
-  }, [profiles]);
+  }, [profiles, userScope]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_ACTIVE, activeProfile.id);
+      localStorage.setItem(`familyflix:active-profile-id:${userScope}`, activeProfile.id);
     } catch {}
-  }, [activeProfile.id]);
+  }, [activeProfile.id, userScope]);
 
   function switchProfile(id: string) {
     const target = profiles.find((p) => p.id === id);
@@ -124,7 +144,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       return activeProfile;
     }
     const newProfile: TubiProfile = {
-      id: `profile-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: `profile-${userScope}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       name: data.name.trim() || (data.isKids ? "Kids" : "Profile"),
       isKids: data.isKids,
       avatarColor: data.avatarColor,
@@ -145,11 +165,11 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   }
 
   function deleteProfile(id: string) {
-    if (id === "profile-guest" || id === "profile-kids") return; // Keep standard profiles
+    if (id.endsWith("-main") || id.endsWith("-kids")) return;
     setProfiles((prev) => {
       const next = prev.filter((p) => p.id !== id);
       if (activeId === id) {
-        setActiveId(next[0]?.id || "profile-guest");
+        setActiveId(next[0]?.id || `profile-${userScope}-main`);
       }
       return next;
     });
@@ -175,7 +195,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   }
 
   function exitKidsMode() {
-    const nonKid = profiles.find((p) => !p.isKids) || DEFAULT_PROFILES[0];
+    const nonKid = profiles.find((p) => !p.isKids) || buildDefaultProfiles(userScope)[0];
     setActiveId(nonKid.id);
   }
 

@@ -512,9 +512,18 @@ export async function trackAdEvent(event: {
       }
     }
 
+    const realCampaignId =
+      campaignId && campaignId.length === 36 && !campaignId.startsWith("00000000-0000-0000-0000-")
+        ? campaignId
+        : null;
+    const realCreativeId =
+      creativeId && creativeId.length === 36 && !creativeId.startsWith("00000000-0000-0000-0000-")
+        ? creativeId
+        : null;
+
     await db.insert(adEvents).values({
-      campaignId: campaignId && campaignId.length === 36 ? campaignId : null,
-      creativeId: creativeId && creativeId.length === 36 ? creativeId : null,
+      campaignId: realCampaignId,
+      creativeId: realCreativeId,
       movieId: event.movieId || null,
       episodeId: event.episodeId || null,
       sessionId: sessionId || "anon",

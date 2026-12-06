@@ -9,7 +9,7 @@ import {
 } from "../lib/ad-engine";
 import { db, adCampaigns, adCreatives, adCuePoints, adEvents, movies } from "@workspace/db";
 import { desc, eq, sql } from "drizzle-orm";
-import { requireSession } from "../lib/auth-middleware";
+import { requireCapability } from "../lib/auth-middleware";
 
 const router: IRouter = Router();
 
@@ -166,8 +166,8 @@ router.get("/v1/ads/vmap/:slug", async (req, res) => {
 // ADMIN ADVERTISING DASHBOARD & CAMPAIGN MANAGEMENT ENDPOINTS
 // -------------------------------------------------------------
 
-// List all advertising campaigns
-router.get("/admin/ads/campaigns", async (_req, res) => {
+// List all advertising campaigns (Admin-only)
+router.get("/admin/ads/campaigns", requireCapability("ads.view"), async (_req, res) => {
   const campaigns = await db
     .select()
     .from(adCampaigns)
@@ -209,8 +209,8 @@ router.get("/admin/ads/campaigns", async (_req, res) => {
   });
 });
 
-// Create new advertising campaign
-router.post("/admin/ads/campaigns", async (req, res) => {
+// Create new advertising campaign (Admin-only)
+router.post("/admin/ads/campaigns", requireCapability("ads.manage"), async (req, res) => {
   const {
     name,
     advertiserName,
@@ -284,9 +284,9 @@ router.post("/admin/ads/campaigns", async (req, res) => {
   });
 });
 
-// Update advertising campaign
-router.put("/admin/ads/campaigns/:id", async (req, res) => {
-  const { id } = req.params;
+// Update advertising campaign (Admin-only)
+router.put("/admin/ads/campaigns/:id", requireCapability("ads.manage"), async (req, res) => {
+  const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const updates = req.body || {};
 
   const [updated] = await db
@@ -310,8 +310,8 @@ router.put("/admin/ads/campaigns/:id", async (req, res) => {
   });
 });
 
-// Advertising Analytics & Revenue Reporting
-router.get("/admin/ads/analytics", async (_req, res) => {
+// Advertising Analytics & Revenue Reporting (Admin-only)
+router.get("/admin/ads/analytics", requireCapability("ads.view"), async (_req, res) => {
   try {
     const [counts] = await db
       .select({

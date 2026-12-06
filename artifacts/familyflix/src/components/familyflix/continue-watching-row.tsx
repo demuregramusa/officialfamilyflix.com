@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { Link } from "wouter";
-import { Play, X, Clock, Sparkles } from "lucide-react";
+import { Play, X, Sparkles } from "lucide-react";
 import { useProfile } from "@/lib/profile-context";
-import { cn } from "@/lib/utils";
+import { authClient } from "@/lib/auth-client";
+import { getUserScopeId, purgeLegacyUnscopedStorage } from "@/lib/user-scope";
 
 export interface WatchProgressItem {
   slug: string;
@@ -39,18 +40,24 @@ export function formatRemainingTime(progressSeconds: number, durationSeconds: nu
   return remM > 0 ? `${h}h ${remM}m left` : `${h}h left`;
 }
 
-export function saveWatchProgress(profileId: string, item: Omit<WatchProgressItem, "lastUpdated">) {
+function progressStorageKey(profileId: string, userScope = "guest"): string {
+  return `ff_progress:${userScope}:${profileId}`;
+}
+
+export function saveWatchProgress(
+  profileId: string,
+  item: Omit<WatchProgressItem, "lastUpdated">,
+  userScope = "guest",
+) {
   try {
-    const key = `ff_progress_${profileId}`;
-    const globalKey = "ff_progress_global";
-    const existingStr = localStorage.getItem(key) || localStorage.getItem(globalKey) || "[]";
+    purgeLegacyUnscopedStorage();
+    const key = progressStorageKey(profileId, userScope);
+    const existingStr = localStorage.getItem(key) || "[]";
     let list: WatchProgressItem[] = JSON.parse(existingStr);
     if (!Array.isArray(list)) list = [];
 
-    // Filter out item if already exists
     list = list.filter((i) => !(i.slug === item.slug && (item.episodeId ? i.episodeId === item.episodeId : !i.episodeId)));
 
-    // Do not save if virtually completed (> 95%)
     if (item.durationSeconds > 0 && item.progressSeconds / item.durationSeconds < 0.95 && item.progressSeconds > 10) {
       list.unshift({
         ...item,
@@ -58,47 +65,62 @@ export function saveWatchProgress(profileId: string, item: Omit<WatchProgressIte
       });
     }
 
-    // Keep top 20 items
     list = list.slice(0, 20);
     localStorage.setItem(key, JSON.stringify(list));
-    localStorage.setItem(globalKey, JSON.stringify(list));
     window.dispatchEvent(new Event("ff_progress_updated"));
   } catch {}
 }
 
-export function removeWatchProgress(profileId: string, slug: string, episodeId?: string) {
+export function removeWatchProgress(
+  profileId: string,
+  slug: string,
+  episodeId?: string,
+  userScope = "guest",
+) {
   try {
-    const key = `ff_progress_${profileId}`;
-    const globalKey = "ff_progress_global";
-    const existingStr = localStorage.getItem(key) || localStorage.getItem(globalKey) || "[]";
+    purgeLegacyUnscopedStorage();
+    const key = progressStorageKey(profileId, userScope);
+    const existingStr = localStorage.getItem(key) || "[]";
     let list: WatchProgressItem[] = JSON.parse(existingStr);
     if (Array.isArray(list)) {
       list = list.filter((i) => !(i.slug === slug && (episodeId ? i.episodeId === episodeId : !i.episodeId)));
       localStorage.setItem(key, JSON.stringify(list));
-      localStorage.setItem(globalKey, JSON.stringify(list));
       window.dispatchEvent(new Event("ff_progress_updated"));
+    }
+    if (userScope !== "guest") {
+      const endpoint = episodeId
+        ? `/api/playback/${encodeURIComponent(slug)}/episodes/${encodeURIComponent(episodeId)}/progress`
+        : `/api/playback/${encodeURIComponent(slug)}/progress`;
+      fetch(endpoint, { method: "DELETE", credentials: "include" }).catch(() => {});
     }
   } catch {}
 }
 
-export function clearAllWatchProgress(profileId: string) {
+export function clearAllWatchProgress(profileId: string, userScope = "guest") {
   try {
-    localStorage.removeItem(`ff_progress_${profileId}`);
-    localStorage.removeItem("ff_progress_global");
+    purgeLegacyUnscopedStorage();
+    localStorage.removeItem(progressStorageKey(profileId, userScope));
+    if (userScope !== "guest") {
+      fetch("/api/playback/history", { method: "DELETE", credentials: "include" }).catch(() => {});
+    }
     window.dispatchEvent(new Event("ff_progress_updated"));
   } catch {}
 }
 
-export function getSavedWatchProgress(profileId: string, slug: string, episodeId?: string): number {
+export function getSavedWatchProgress(
+  profileId: string,
+  slug: string,
+  episodeId?: string,
+  userScope = "guest",
+): number {
   try {
-    const key = `ff_progress_${profileId}`;
-    const globalKey = "ff_progress_global";
-    const existingStr = localStorage.getItem(key) || localStorage.getItem(globalKey) || "[]";
+    purgeLegacyUnscopedStorage();
+    const key = progressStorageKey(profileId, userScope);
+    const existingStr = localStorage.getItem(key) || "[]";
     const list: WatchProgressItem[] = JSON.parse(existingStr);
     if (Array.isArray(list)) {
       const match = list.find((i) => i.slug === slug && (episodeId ? i.episodeId === episodeId : !i.episodeId));
       if (match && typeof match.progressSeconds === "number" && match.progressSeconds > 0) {
-        // If > 95% finished or remaining < 20s, start over like Tubi
         if (match.durationSeconds > 0 && match.progressSeconds / match.durationSeconds >= 0.95) {
           return 0;
         }
@@ -111,33 +133,82 @@ export function getSavedWatchProgress(profileId: string, slug: string, episodeId
 
 export function ContinueWatchingRow() {
   const { activeProfile, isKidsMode } = useProfile();
+  const { data: sessionData, isPending: sessionPending } = authClient.useSession();
+  const userId = (sessionData as unknown as { user?: { id?: string } } | null)?.user?.id;
+  const userScope = getUserScopeId(userId);
   const [items, setItems] = useState<WatchProgressItem[]>([]);
 
   useEffect(() => {
-    function load() {
+    purgeLegacyUnscopedStorage();
+    if (sessionPending) {
+      setItems([]);
+      return;
+    }
+
+    let cancelled = false;
+
+    function filterAndSet(list: WatchProgressItem[]) {
+      let filtered = list.filter(
+        (i) => i.durationSeconds > 0 && i.progressSeconds > 10 && i.progressSeconds / i.durationSeconds < 0.95
+      );
+      if (isKidsMode) {
+        const blockedRatings = ["R", "TV-MA", "NC-17", "18+"];
+        filtered = filtered.filter(
+          (i) => !i.rating || !blockedRatings.includes(i.rating.toUpperCase())
+        );
+      }
+      if (!cancelled) setItems(filtered);
+    }
+
+    function loadLocalOnly(): WatchProgressItem[] {
       try {
-        const key = `ff_progress_${activeProfile.id}`;
-        const globalKey = "ff_progress_global";
-        const saved = localStorage.getItem(key) || localStorage.getItem(globalKey) || "[]";
-        let parsed: WatchProgressItem[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          if (isKidsMode) {
-            const blockedRatings = ["R", "TV-MA", "NC-17", "18+"];
-            parsed = parsed.filter(
-              (i) => !i.rating || !blockedRatings.includes(i.rating.toUpperCase())
-            );
-          }
-          setItems(parsed);
-        }
+        const key = progressStorageKey(activeProfile.id, userScope);
+        const saved = localStorage.getItem(key) || "[]";
+        const parsed: WatchProgressItem[] = JSON.parse(saved);
+        return Array.isArray(parsed) ? parsed : [];
       } catch {
-        setItems([]);
+        return [];
+      }
+    }
+
+    function load() {
+      const localList = loadLocalOnly();
+      filterAndSet(localList);
+
+      if (userId) {
+        fetch("/api/playback/history", { credentials: "include", cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { items?: WatchProgressItem[] } | null) => {
+            if (cancelled || !data || !Array.isArray(data.items)) return;
+            // Server playback_progress rows are strictly scoped to authenticated user_id
+            const serverItems = data.items;
+            const mergedMap = new Map<string, WatchProgressItem>();
+            for (const item of [...serverItems, ...localList]) {
+              const k = `${item.slug}::${item.episodeId || ""}`;
+              const existing = mergedMap.get(k);
+              if (!existing || (item.lastUpdated || 0) > (existing.lastUpdated || 0)) {
+                mergedMap.set(k, item);
+              }
+            }
+            const merged = Array.from(mergedMap.values())
+              .sort((a, b) => (b.lastUpdated || 0) - (a.lastUpdated || 0))
+              .slice(0, 20);
+            try {
+              localStorage.setItem(progressStorageKey(activeProfile.id, userScope), JSON.stringify(merged));
+            } catch {}
+            filterAndSet(merged);
+          })
+          .catch(() => {});
       }
     }
 
     load();
     window.addEventListener("ff_progress_updated", load);
-    return () => window.removeEventListener("ff_progress_updated", load);
-  }, [activeProfile.id, isKidsMode]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ff_progress_updated", load);
+    };
+  }, [activeProfile.id, isKidsMode, userId, userScope, sessionPending]);
 
   if (items.length === 0) return null;
 
@@ -180,7 +251,7 @@ export function ContinueWatchingRow() {
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  removeWatchProgress(activeProfile.id, item.slug, item.episodeId);
+                  removeWatchProgress(activeProfile.id, item.slug, item.episodeId, userScope);
                 }}
                 className="absolute right-3.5 top-3.5 z-20 grid size-7 place-items-center rounded-full bg-black/90 text-white border border-white/20 opacity-0 backdrop-blur-md transition hover:bg-rose-600 hover:text-white hover:border-rose-400 group-hover/card:opacity-100"
                 title="Remove from Continue Watching"
