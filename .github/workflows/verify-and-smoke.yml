@@ -1,0 +1,42 @@
+name: FamilyFlix Zero-Downtime Verification & Smoke Check
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - "feat/**"
+  workflow_dispatch:
+
+jobs:
+  verify-types-and-live-smoke:
+    name: Typecheck & Live Smoke Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: 9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install Dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Typecheck Monorepo
+        run: pnpm run typecheck
+
+      - name: Verify Live FamilyFlix Health & Routes
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          chmod +x ./scripts/smoke-check.sh
+          ./scripts/smoke-check.sh https://familyflix.demuregram.org --require-healthz
