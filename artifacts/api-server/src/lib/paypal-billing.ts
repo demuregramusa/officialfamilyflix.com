@@ -696,7 +696,7 @@ export async function confirmPayPalSubscription(params: {
     };
   }
 
-  // When delegating through Billing Hub (billing.demuregram.com), check DB + Hub entitlements
+  // When delegating through Billing Hub (platform.demuregram.org), check DB + Hub entitlements
   const summary = await getUserActiveSubscription({ userId: params.userId, email });
   if (summary.isSubscribed) {
     return {
@@ -879,16 +879,54 @@ export async function handlePayPalWebhook(params: {
     eventType === "PAYMENT.SALE.COMPLETED" ||
     eventType === "BILLING.SUBSCRIPTION.RE-ACTIVATED"
   ) {
+    let resolvedUserId = customUserId || "";
+    if (email) {
+      const existingUser = await pool.query<{ id: string }>(
+        `SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+        [email],
+      );
+      if (existingUser.rows[0]?.id) {
+        resolvedUserId = existingUser.rows[0].id;
+      } else {
+        const subscriberNameParts = [
+          resource.subscriber?.name?.given_name,
+          resource.subscriber?.name?.surname,
+        ]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .map((v) => v.trim());
+        const displayName =
+          subscriberNameParts.join(" ") ||
+          email.split("@")[0] ||
+          "FamilyFlix Subscriber";
+        const generatedId =
+          customUserId && customUserId.trim()
+            ? customUserId.trim()
+            : `sub_${Buffer.from(email).toString("hex").slice(0, 24)}`;
+        await pool.query(
+          `INSERT INTO "user" (id, name, email, email_verified, role, banned, onboarded, created_at, updated_at)
+           VALUES ($1, $2, $3, TRUE, 'user', FALSE, TRUE, NOW(), NOW())
+           ON CONFLICT (email) DO NOTHING`,
+          [generatedId, displayName, email],
+        );
+        const createdLookup = await pool.query<{ id: string }>(
+          `SELECT id FROM "user" WHERE LOWER(email) = $1 LIMIT 1`,
+          [email],
+        );
+        resolvedUserId = createdLookup.rows[0]?.id || generatedId;
+      }
+    }
+
     if (subscriptionId) {
       const updated = await pool.query(
         `UPDATE user_subscriptions
          SET status = 'active',
+             user_id = CASE WHEN $4 <> '' THEN $4 ELSE user_id END,
              current_period_end = $2::timestamptz,
              last_event_type = $3,
              last_event_at = NOW(),
              updated_at = NOW()
          WHERE paypal_subscription_id = $1`,
-        [subscriptionId, periodEnd.toISOString(), eventType],
+        [subscriptionId, periodEnd.toISOString(), eventType, resolvedUserId],
       );
       if ((updated.rowCount ?? 0) === 0 && email) {
         await pool.query(
@@ -898,13 +936,14 @@ export async function handlePayPalWebhook(params: {
            ) VALUES ($1, $2, $3, $4, $5, 'paypal', $6, $7, $8, 'active', $9::timestamptz, $10, NOW(), NOW(), NOW())
            ON CONFLICT (paypal_subscription_id) DO UPDATE SET
              status = 'active',
+             user_id = EXCLUDED.user_id,
              current_period_end = EXCLUDED.current_period_end,
              last_event_type = EXCLUDED.last_event_type,
              last_event_at = NOW(),
              updated_at = NOW()`,
           [
             subscriptionId,
-            customUserId || email,
+            resolvedUserId || email,
             email,
             plan.slug,
             plan.tier,
@@ -920,12 +959,13 @@ export async function handlePayPalWebhook(params: {
       await pool.query(
         `UPDATE user_subscriptions
          SET status = 'active',
+             user_id = CASE WHEN $4 <> '' THEN $4 ELSE user_id END,
              current_period_end = $2::timestamptz,
              last_event_type = $3,
              last_event_at = NOW(),
              updated_at = NOW()
          WHERE LOWER(email) = $1`,
-        [email, periodEnd.toISOString(), eventType],
+        [email, periodEnd.toISOString(), eventType, resolvedUserId],
       );
     }
   } else if (

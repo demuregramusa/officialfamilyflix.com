@@ -570,7 +570,7 @@ export async function onRequest(context: EventContext): Promise<Response> {
       ok: true,
       status: "ok",
       service: "FamilyFlix Cloud",
-      domain: "familyflix.demuregram.com",
+      domain: "familyflix.demuregram.org",
       titles: total,
       movies,
       series,
@@ -874,7 +874,7 @@ export async function onRequest(context: EventContext): Promise<Response> {
               vastTagUrl: VAST_TAG_URL,
               durationSeconds: 15,
               skipAfterSeconds: 5,
-              clickThroughUrl: "https://familyflix.demuregram.com",
+              clickThroughUrl: "https://familyflix.demuregram.org",
             },
           ],
         },
@@ -890,7 +890,7 @@ export async function onRequest(context: EventContext): Promise<Response> {
     <Wrapper>
       <AdSystem>FamilyFlix by DemureGram</AdSystem>
       <VASTAdTagURI><![CDATA[${VAST_TAG_URL}]]></VASTAdTagURI>
-      <Impression><![CDATA[https://familyflix.demuregram.com/api/v1/ads/decision?placement=impression]]></Impression>
+      <Impression><![CDATA[https://familyflix.demuregram.org/api/v1/ads/decision?placement=impression]]></Impression>
       <Creatives />
     </Wrapper>
   </Ad>
@@ -906,7 +906,7 @@ export async function onRequest(context: EventContext): Promise<Response> {
   }
   if (path.startsWith("v1/ads/vmap/")) {
     const slug = decodeURIComponent(path.replace("v1/ads/vmap/", ""));
-    const vastUrl = `https://familyflix.demuregram.com/api/v1/ads/vast?slug=${encodeURIComponent(slug)}`;
+    const vastUrl = `https://familyflix.demuregram.org/api/v1/ads/vast?slug=${encodeURIComponent(slug)}`;
     const vmapXml = `<?xml version="1.0" encoding="UTF-8"?>
 <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">
   <vmap:AdBreak timeOffset="start" breakType="linear" breakId="preroll">

@@ -22,28 +22,28 @@ const DEMURE_PLATFORMS: PlatformCard[] = [
     name: "ChatDPI AI",
     tagline: "Generative image & video synthesis (FLUX.2 & Wan2.2) plus Sync autonomous coding.",
     badge: "AI Platform",
-    url: "https://chat.demuregram.com",
+    url: "https://chat.demuregram.org",
   },
   {
     id: "platform",
     name: "Demure Platform & Sync",
     tagline: "API console, Sync full-stack AI engineering, and unified billing.",
     badge: "Developers",
-    url: "https://platform.demuregram.com",
+    url: "https://platform.demuregram.org",
   },
   {
     id: "brinn",
     name: "BRiNn Mobile",
     tagline: "Instant US phone numbers, cloud calls, messaging & global travel eSIM.",
     badge: "Wireless & eSIM",
-    url: "https://brinn.demuregram.com",
+    url: "https://brinn.demuregram.org",
   },
   {
     id: "cashout",
     name: "CashOut Lock & Reserve",
     tagline: "Smart reserve vaults, instant card controls & automated cash flow.",
     badge: "Finance",
-    url: "https://cashout.demuregram.com",
+    url: "https://cashout.demuregram.org",
   },
 ];
 

@@ -4,6 +4,7 @@ import { Play, X, Sparkles } from "lucide-react";
 import { useProfile } from "@/lib/profile-context";
 import { authClient } from "@/lib/auth-client";
 import { getUserScopeId, purgeLegacyUnscopedStorage } from "@/lib/user-scope";
+import { isKidsSafeTitle } from "@/lib/kids-filter";
 
 export interface WatchProgressItem {
   slug: string;
@@ -152,10 +153,7 @@ export function ContinueWatchingRow() {
         (i) => i.durationSeconds > 0 && i.progressSeconds > 10 && i.progressSeconds / i.durationSeconds < 0.95
       );
       if (isKidsMode) {
-        const blockedRatings = ["R", "TV-MA", "NC-17", "18+"];
-        filtered = filtered.filter(
-          (i) => !i.rating || !blockedRatings.includes(i.rating.toUpperCase())
-        );
+        filtered = filtered.filter((i) => isKidsSafeTitle(i));
       }
       if (!cancelled) setItems(filtered);
     }

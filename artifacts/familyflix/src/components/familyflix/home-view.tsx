@@ -5,6 +5,7 @@ import { CuratedRow } from "./curated-row";
 import { ContinueWatchingRow } from "./continue-watching-row";
 import { ShieldCheck, Clapperboard, Sparkles, Film, Tv } from "lucide-react";
 import { useProfile } from "@/lib/profile-context";
+import { isKidsSafeTitle } from "@/lib/kids-filter";
 
 interface CuratedCollection {
   id: string;
@@ -39,11 +40,11 @@ export function HomeView() {
     async function loadHomeContent() {
       try {
         if (!hasCached) setLoading(true);
-        // Load 22 Curated collections + live catalog totals
-        const rowsPromise = fetch("/api/v1/home/curated-rows").then((r) =>
+        const kidsQs = isKidsMode ? "?kids=true" : "";
+        const rowsPromise = fetch(`/api/v1/home/curated-rows${kidsQs}`).then((r) =>
           r.ok ? r.json() : []
         );
-        const statsPromise = fetch("/api/v1/catalog/stats")
+        const statsPromise = fetch(`/api/v1/catalog/stats${kidsQs}`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
 
@@ -64,13 +65,23 @@ export function HomeView() {
             seen: seenSlugs,
             preferredGenres: isKidsMode ? ["Animation", "Family"] : [],
             limit: 16,
+            kids: isKidsMode,
           }),
         }).then((r) => (r.ok ? r.json() : []));
 
         const [rowsData, recData, statsData] = await Promise.all([rowsPromise, recPromise, statsPromise]);
 
-        const safeRows = Array.isArray(rowsData) ? rowsData : [];
-        const safeRecs = Array.isArray(recData) ? recData : [];
+        const rawRows = Array.isArray(rowsData) ? rowsData : [];
+        const safeRows = isKidsMode
+          ? rawRows
+              .map((col: CuratedCollection) => ({
+                ...col,
+                items: (col.items || []).filter(isKidsSafeTitle),
+              }))
+              .filter((col: CuratedCollection) => col.items.length > 0)
+          : rawRows;
+        const rawRecs = Array.isArray(recData) ? recData : [];
+        const safeRecs = isKidsMode ? rawRecs.filter(isKidsSafeTitle) : rawRecs;
 
         if (safeRows.length > 0) {
           cachedHomeCollections[cacheKey] = safeRows;
@@ -106,12 +117,12 @@ export function HomeView() {
     return () => {
       isMounted = false;
     };
-  }, [isKidsMode]);
+  }, [isKidsMode, cacheKey]);
 
   return (
     <div className="min-h-screen bg-[#0c1014] text-[#f5f5f5]">
       {/* 1. Tubi-Inspired Hero Carousel (5-8 rotating picks) */}
-      <HeroCarousel />
+      <HeroCarousel kidsOnly={isKidsMode} />
 
       {/* Live Catalog Strip */}
       {catalogStats && catalogStats.total > 0 && (

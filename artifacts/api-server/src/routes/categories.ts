@@ -3,10 +3,15 @@ import { catalogService } from "../lib/catalog-service";
 
 const router = Router();
 
+function isKidsRequest(val: unknown): boolean {
+  return val === true || val === "true" || val === "1";
+}
+
 // 1. All 44 Main Categories Summary with live title counts
-router.get("/v1/categories", async (_req, res) => {
+router.get("/v1/categories", async (req, res) => {
   await catalogService.ensureLoaded();
-  const categories = catalogService.getCategorySummary();
+  const kidsOnly = isKidsRequest(req.query.kids);
+  const categories = catalogService.getCategorySummary(kidsOnly);
   res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   res.json({
     total: categories.length,
@@ -15,9 +20,10 @@ router.get("/v1/categories", async (_req, res) => {
 });
 
 // 2. All 20 Subgenres Summary
-router.get("/v1/subgenres", async (_req, res) => {
+router.get("/v1/subgenres", async (req, res) => {
   await catalogService.ensureLoaded();
-  const subgenres = catalogService.getSubgenreSummary();
+  const kidsOnly = isKidsRequest(req.query.kids);
+  const subgenres = catalogService.getSubgenreSummary(kidsOnly);
   res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   res.json({
     total: subgenres.length,
@@ -29,6 +35,7 @@ router.get("/v1/subgenres", async (_req, res) => {
 router.get("/v1/categories/:slug", async (req, res) => {
   await catalogService.ensureLoaded();
   const { slug } = req.params;
+  const kidsOnly = isKidsRequest(req.query.kids);
   const contentType = (req.query.contentType as "all" | "movies" | "series") || "all";
   const subgenre = req.query.subgenre as string | undefined;
   const yearMin = req.query.yearMin ? Number(req.query.yearMin) : undefined;
@@ -45,6 +52,7 @@ router.get("/v1/categories/:slug", async (req, res) => {
     sort,
     page,
     limit,
+    kidsOnly,
   });
 
   if (!result.category) {
@@ -57,19 +65,21 @@ router.get("/v1/categories/:slug", async (req, res) => {
 });
 
 // 3b. Live Catalog Stats (Total, Movies, TV Series)
-router.get("/v1/catalog/stats", async (_req, res) => {
+router.get("/v1/catalog/stats", async (req, res) => {
   await catalogService.ensureLoaded();
-  const all = catalogService.getAllTitles();
+  const kidsOnly = isKidsRequest(req.query.kids);
+  const all = catalogService.getAllTitles(kidsOnly);
   const movies = all.filter((t) => t.kind === "movie").length;
   const series = all.filter((t) => t.kind === "series").length;
   res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   res.json({ total: all.length, movies, series });
 });
 
-// 4. Homepage Curated Content Rows (All 22 Collections)
-router.get("/v1/home/curated-rows", async (_req, res) => {
+// 4. Homepage Curated Content Rows
+router.get("/v1/home/curated-rows", async (req, res) => {
   await catalogService.ensureLoaded();
-  const rows = catalogService.getCuratedRows();
+  const kidsOnly = isKidsRequest(req.query.kids);
+  const rows = catalogService.getCuratedRows(kidsOnly);
   const collections = Object.entries(rows).map(([id, val]) => ({
     id,
     title: val.title,
@@ -83,9 +93,10 @@ router.get("/v1/home/curated-rows", async (_req, res) => {
 });
 
 // 5. Featured Hero Carousel (5-8 items with high-res backdrops)
-router.get("/v1/home/featured-hero", async (_req, res) => {
+router.get("/v1/home/featured-hero", async (req, res) => {
   await catalogService.ensureLoaded();
-  const heroTitles = catalogService.getFeaturedHeroTitles();
+  const kidsOnly = isKidsRequest(req.query.kids);
+  const heroTitles = catalogService.getFeaturedHeroTitles(kidsOnly);
   res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
   res.json(heroTitles);
 });
@@ -103,8 +114,10 @@ router.post("/v1/home/personalized", async (req, res) => {
     favoriteGenres = [],
     seen = [],
     limit = 20,
+    kids = false,
   } = req.body || {};
 
+  const kidsOnly = isKidsRequest(kids) || isKidsRequest(req.query.kids);
   const result = catalogService.getPersonalizedRecommendations({
     historySlugs: historySlugs.length > 0 ? historySlugs : history,
     favoriteSlugs,
@@ -112,6 +125,7 @@ router.post("/v1/home/personalized", async (req, res) => {
     dislikedSlugs: [...dislikedSlugs, ...seen],
     favoriteGenres: favoriteGenres.length > 0 ? favoriteGenres : preferredGenres,
     limit,
+    kidsOnly,
   });
 
   res.json(result.recommended || []);

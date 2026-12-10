@@ -890,7 +890,7 @@ export function AdminMonetization() {
                   className="font-mono text-xs"
                 />
                 <span className="helper">
-                  Live PayPal Plan ID (leave default placeholder blank or enter custom Plan ID; delegates to Live billing.demuregram.com when unset). Webhook: /api/webhooks/paypal
+                  Live PayPal Plan ID (leave default placeholder blank or enter custom Plan ID; delegates to Live Demure Billing when unset). Webhook: /api/webhooks/paypal
                 </span>
               </div>
 
