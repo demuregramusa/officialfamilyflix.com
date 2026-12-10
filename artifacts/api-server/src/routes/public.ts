@@ -498,6 +498,7 @@ router.get("/v1/titles", async (request, response) => {
   }
   const offset = request.query.offset ? Number(request.query.offset) : 0;
   const genre = request.query.genre as string | undefined;
+  const kidsOnly = request.query.kids === "true" || request.query.kids === "1";
 
   await catalogService.ensureLoaded();
   const { titles, total } = catalogService.getPublicTitles({
@@ -506,6 +507,7 @@ router.get("/v1/titles", async (request, response) => {
     genre,
     offset: Number.isFinite(offset) && offset > 0 ? offset : 0,
     limit: parsed.data.limit,
+    kidsOnly,
   });
 
   response.setHeader("X-Catalog-Total", String(total));

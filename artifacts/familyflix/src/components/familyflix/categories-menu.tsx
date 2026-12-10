@@ -4,8 +4,11 @@ import { LayoutGrid, ChevronDown, Search, ArrowRight, Layers, Film, Tv } from "l
 import { MAIN_CATEGORIES } from "@/lib/categories-data";
 import { CategoryIcon } from "./category-icon";
 import { cn } from "@/lib/utils";
+import { useProfile } from "@/lib/profile-context";
+import { ADULT_CATEGORY_SLUGS_FOR_KIDS } from "@/lib/kids-filter";
 
 export function CategoriesMenu() {
+  const { isKidsMode } = useProfile();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState<"all" | "movies" | "series">("all");
@@ -22,6 +25,7 @@ export function CategoriesMenu() {
   }, []);
 
   const filteredCategories = MAIN_CATEGORIES.filter((cat) => {
+    if (isKidsMode && ADULT_CATEGORY_SLUGS_FOR_KIDS.has(cat.slug)) return false;
     if (filterType === "movies" && cat.contentType === "series") return false;
     if (filterType === "series" && cat.contentType === "movies") return false;
     if (search.trim()) {

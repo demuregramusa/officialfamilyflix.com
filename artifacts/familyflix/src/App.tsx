@@ -55,6 +55,7 @@ import { TitleRow } from "@/components/familyflix/title-row";
 import { TubiPlayer } from "@/components/familyflix/tubi-player";
 import { ShareButton } from "@/components/familyflix/share-button";
 import { ProfileProvider, useProfile } from "@/lib/profile-context";
+import { isKidsSafeTitle, KIDS_SAFE_GENRES } from "@/lib/kids-filter";
 import { ProfileMenu } from "@/components/familyflix/profile-menu";
 import { CategoriesMenu } from "@/components/familyflix/categories-menu";
 import { cn } from "@/lib/utils";
@@ -253,11 +254,11 @@ function Footer() {
       <div>
         <strong>Demure Platforms</strong>
         <a href="https://demuregram.org" target="_blank" rel="noopener noreferrer">DemureGram</a>
-        <a href="https://chat.demuregram.com" target="_blank" rel="noopener noreferrer">ChatDPI AI</a>
-        <a href="https://platform.demuregram.com" target="_blank" rel="noopener noreferrer">Platform &amp; Sync</a>
-        <a href="https://brinn.demuregram.com" target="_blank" rel="noopener noreferrer">BRiNn Mobile</a>
-        <a href="https://cashout.demuregram.com" target="_blank" rel="noopener noreferrer">CashOut Lock &amp; Reserve</a>
-        <a href="https://billing.demuregram.com/pricing" target="_blank" rel="noopener noreferrer">Demure Billing &amp; One</a>
+        <a href="https://chat.demuregram.org" target="_blank" rel="noopener noreferrer">ChatDPI AI</a>
+        <a href="https://platform.demuregram.org" target="_blank" rel="noopener noreferrer">Platform &amp; Sync</a>
+        <a href="https://brinn.demuregram.org" target="_blank" rel="noopener noreferrer">BRiNn Mobile</a>
+        <a href="https://cashout.demuregram.org" target="_blank" rel="noopener noreferrer">CashOut Lock &amp; Reserve</a>
+        <a href="https://platform.demuregram.org/pricing" target="_blank" rel="noopener noreferrer">Demure Billing &amp; One</a>
       </div>
       <div><strong>Information</strong><Link href="/about" data-testid="link-footer-about">About</Link><Link href="/terms" data-testid="link-footer-terms">Terms</Link><Link href="/privacy" data-testid="link-footer-privacy">Privacy</Link><Link href="/dmca" data-testid="link-footer-dmca">DMCA Policy</Link><Link href="/copyright/report" data-testid="link-footer-copyright">Copyright</Link></div>
     </nav>
@@ -400,35 +401,69 @@ function EmptyOriginalHero() {
 function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; query?: string; home?: boolean }) {
   const { isKidsMode } = useProfile();
   const [accumulated, setAccumulated] = useState<CatalogTitle[]>([]);
+  const [kidsInitial, setKidsInitial] = useState<CatalogTitle[]>([]);
+  const [kidsTotal, setKidsTotal] = useState<number | null>(null);
+  const [kidsLoading, setKidsLoading] = useState(false);
+  const [kidsError, setKidsError] = useState<string | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
 
-  // Reset pagination state whenever kind or query changes
+  // Reset pagination state whenever kind, query, or Kids Mode changes
   useEffect(() => {
     setAccumulated([]);
+    setKidsInitial([]);
+    setKidsTotal(null);
     setHasMore(true);
     setIsLoadingMore(false);
-  }, [kind, query]);
+  }, [kind, query, isKidsMode]);
 
   const params = useMemo(() => ({ ...(kind ? { kind } : {}), ...(query ? { query } : {}), limit: 100 }), [kind, query]);
-  const q = useListPublicTitles(params, { query: { enabled: !home, queryKey: getListPublicTitlesQueryKey(params) } });
-  const baseTitles = useMemo(() => (q.data ?? []).map(toCatalogTitle), [q.data]);
+  const q = useListPublicTitles(params, { query: { enabled: !home && !isKidsMode, queryKey: getListPublicTitlesQueryKey(params) } });
+
+  useEffect(() => {
+    if (home || !isKidsMode) return;
+    let cancelled = false;
+    setKidsLoading(true);
+    setKidsError(null);
+    const url = new URL("/api/v1/titles", window.location.origin);
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("kids", "true");
+    if (kind) url.searchParams.set("kind", kind);
+    if (query) url.searchParams.set("query", query);
+    fetch(url.toString())
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Failed to load Kids catalog");
+        const headerTotal = Number(res.headers.get("X-Catalog-Total") || "");
+        const data: PublicTitle[] = await res.json();
+        return { data, total: Number.isFinite(headerTotal) && headerTotal >= 0 ? headerTotal : data.length };
+      })
+      .then(({ data, total }) => {
+        if (cancelled) return;
+        const mapped = (Array.isArray(data) ? data : []).map(toCatalogTitle).filter(isKidsSafeTitle);
+        setKidsInitial(mapped);
+        setKidsTotal(total);
+        if (!data || data.length < 100) setHasMore(false);
+      })
+      .catch((err) => {
+        if (!cancelled) setKidsError(err instanceof Error ? err.message : "Failed to load Kids catalog");
+      })
+      .finally(() => {
+        if (!cancelled) setKidsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [home, isKidsMode, kind, query]);
+
+  const baseTitles = useMemo(
+    () => (isKidsMode ? kidsInitial : (q.data ?? []).map(toCatalogTitle)),
+    [isKidsMode, kidsInitial, q.data],
+  );
   const rawTitles = accumulated.length > 0 ? accumulated : baseTitles;
 
   const titles = useMemo(() => {
     if (!isKidsMode) return rawTitles;
-    const allowed = ["animation", "family", "comedy", "adventure", "fantasy", "music"];
-    const blocked = ["horror", "crime", "thriller", "war", "erotic"];
-    const blockedRatings = ["R", "TV-MA", "NC-17", "18+"];
-    return rawTitles.filter(t => {
-      if (t.rating && blockedRatings.includes(t.rating)) return false;
-      if (t.genres && t.genres.some(g => blocked.some(b => g.toLowerCase().includes(b)))) return false;
-      return (
-        (t.genres && t.genres.some(g => allowed.some(a => g.toLowerCase().includes(a)))) ||
-        ["G", "PG", "TV-Y", "TV-G", "TV-Y7", "TV-PG"].includes(t.rating || "") ||
-        t.type === "series"
-      );
-    });
+    return rawTitles.filter(isKidsSafeTitle);
   }, [rawTitles, isKidsMode]);
 
   const loadMore = async () => {
@@ -440,6 +475,7 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
       const url = new URL("/api/v1/titles", window.location.origin);
       url.searchParams.set("limit", "100");
       url.searchParams.set("offset", String(currentOffset));
+      if (isKidsMode) url.searchParams.set("kids", "true");
       if (kind) url.searchParams.set("kind", kind);
       if (query) url.searchParams.set("query", query);
 
@@ -452,7 +488,8 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
         if (data.length < 100) {
           setHasMore(false);
         }
-        const fresh = data.map(toCatalogTitle);
+        const mapped = data.map(toCatalogTitle);
+        const fresh = isKidsMode ? mapped.filter(isKidsSafeTitle) : mapped;
         setAccumulated(prev => {
           const base = prev.length > 0 ? prev : baseTitles;
           const seen = new Set(base.map(t => t.slug));
@@ -467,9 +504,6 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
     }
   };
 
-  const featured = titles.filter(t => t.featured).slice(0, 5);
-  const heroTitles = featured.length ? featured : titles.slice(0, 5);
-
   if (home) {
     return (
       <Shell fullBleed>
@@ -479,21 +513,49 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
   }
 
   const activeGenre = new URLSearchParams(window.location.search).get("genre") || "";
-  const baseTubiGenres = [
-    "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
-    "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
-    "Romance", "Science fiction", "Thriller", "Western"
-  ];
-  const allGenres = Array.from(new Set([...baseTubiGenres, ...titles.flatMap(t => t.genres)])).sort((a, b) => a.localeCompare(b));
+  const baseTubiGenres = isKidsMode
+    ? KIDS_SAFE_GENRES
+    : [
+        "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
+        "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
+        "Romance", "Science fiction", "Thriller", "Western"
+      ];
+  const blockedChipSet = new Set(["horror", "crime", "thriller", "war", "film-noir", "adult", "erotic"]);
+  const allGenres = Array.from(
+    new Set([
+      ...baseTubiGenres,
+      ...titles.flatMap(t => t.genres).filter(g => !isKidsMode || !blockedChipSet.has(g.toLowerCase())),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
   const shown = activeGenre
     ? titles.filter(t => t.genres.some(g => g.toLowerCase().includes(activeGenre.toLowerCase())))
     : titles;
-  const pageTitle = query ? `Results for “${query}”` : isKidsMode ? "Kids Movies & Series" : kind === "movie" ? "Movies" : kind === "series" ? "TV Shows" : "FamilyFlix";
+  const pageTitle = query
+    ? `Results for “${query}”`
+    : isKidsMode
+    ? kind === "series"
+      ? "Kids TV Shows"
+      : kind === "movie"
+      ? "Kids Movies"
+      : "Kids Movies & Shows"
+    : kind === "movie"
+    ? "Movies"
+    : kind === "series"
+    ? "TV Shows"
+    : "FamilyFlix";
+
+  const isLoadingCatalog = isKidsMode ? kidsLoading : q.isLoading;
+  const isErrorCatalog = isKidsMode ? Boolean(kidsError) : q.isError;
+  const errorObjCatalog = isKidsMode ? kidsError : q.error;
 
   const totalCountLabel = useMemo(() => {
-    if (q.isLoading || q.isError) return undefined;
+    if (isLoadingCatalog || isErrorCatalog) return undefined;
     if (activeGenre) {
       return `${shown.length} ${shown.length === 1 ? "title" : "titles"}`;
+    }
+    if (isKidsMode) {
+      const totalStr = typeof kidsTotal === "number" ? kidsTotal.toLocaleString() : shown.length.toLocaleString();
+      return `Showing ${shown.length} of ${totalStr} Kids ${kind === "series" ? "TV Shows" : kind === "movie" ? "Movies" : "Titles"}`;
     }
     if (kind === "movie") {
       return `Showing ${shown.length} of 78,278 Movies`;
@@ -502,13 +564,13 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
       return `Showing ${shown.length} of 109 TV Series`;
     }
     return `Showing ${shown.length} of 78,387 Titles`;
-  }, [q.isLoading, q.isError, activeGenre, shown.length, kind]);
+  }, [isLoadingCatalog, isErrorCatalog, activeGenre, shown.length, kind, isKidsMode, kidsTotal]);
 
   return <Shell>
-    <BrowseHeader eyebrow={query ? "Search FamilyFlix" : isKidsMode ? "FamilyFlix Kids" : "All Categories"} title={pageTitle} description={query ? "Search titles approved for streaming on FamilyFlix." : isKidsMode ? "Safe and kid-friendly entertainment for all ages." : "Browse thousands of free movies and TV series across every genre."} count={totalCountLabel} />
+    <BrowseHeader eyebrow={query ? "Search FamilyFlix" : isKidsMode ? "FamilyFlix Kids" : "All Categories"} title={pageTitle} description={query ? "Search titles approved for streaming on FamilyFlix." : isKidsMode ? "Safe and kid-friendly movies and TV shows only." : "Browse thousands of free movies and TV series across every genre."} count={totalCountLabel} />
     <div className="mx-auto w-full max-w-[1600px] px-4 pb-6 pt-2 sm:px-6 md:px-8 xl:px-12">
       {!query && <GenreChips genres={allGenres} active={activeGenre} basePath={kind === "series" ? "/tv-shows" : "/movies"} />}
-      {q.isLoading ? <LoadingGrid /> : q.isError ? <ErrorBox message={errorText(q.error)} retry={() => q.refetch()} /> : shown.length ? <>
+      {isLoadingCatalog ? <LoadingGrid /> : isErrorCatalog ? <ErrorBox message={errorText(errorObjCatalog)} retry={() => { if (!isKidsMode) q.refetch(); }} /> : shown.length ? <>
         <PosterGrid items={shown} />
         {!activeGenre && hasMore && shown.length >= 100 && (
           <div className="mt-12 flex flex-col items-center justify-center gap-3">
@@ -529,7 +591,9 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
               )}
             </button>
             <p className="text-xs text-white/40">
-              Browse through all {kind === "series" ? "109 TV series" : "23,163 full-length movies"} in the FamilyFlix catalog
+              {isKidsMode
+                ? `Browsing kid-friendly ${kind === "series" ? "TV shows" : "movies"} in FamilyFlix Kids`
+                : `Browse through all ${kind === "series" ? "109 TV series" : "23,163 full-length movies"} in the FamilyFlix catalog`}
             </p>
           </div>
         )}
@@ -539,27 +603,58 @@ function Catalog({ kind, query, home = false }: { kind?: "movie" | "series"; que
   </Shell>;
 }
 function SearchPage() {
+  const { isKidsMode } = useProfile();
   const [query, setQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"all" | "highly_rated" | "new_arrivals" | "leaving_soon">("all");
   const [selectedGenre, setSelectedGenre] = useState<string>("");
-  const q = useListPublicTitles({ query: query.trim() || undefined, limit: 100 });
-  const rawTitles = (q.data ?? []).map(toCatalogTitle);
+  const [kidsResults, setKidsResults] = useState<CatalogTitle[]>([]);
+  const q = useListPublicTitles(
+    { query: query.trim() || undefined, limit: 100 },
+    { query: { enabled: !isKidsMode } },
+  );
 
-  const searchGenres = [
-    "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
-    "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
-    "Romance", "Science fiction", "Thriller", "Western"
-  ];
+  useEffect(() => {
+    if (!isKidsMode) return;
+    let cancelled = false;
+    const url = new URL("/api/v1/titles", window.location.origin);
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("kids", "true");
+    if (query.trim()) url.searchParams.set("query", query.trim());
+    fetch(url.toString())
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data: PublicTitle[]) => {
+        if (!cancelled) {
+          setKidsResults((Array.isArray(data) ? data : []).map(toCatalogTitle).filter(isKidsSafeTitle));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isKidsMode, query]);
+
+  const rawTitles = isKidsMode ? kidsResults : (q.data ?? []).map(toCatalogTitle);
+
+  const searchGenres = isKidsMode
+    ? KIDS_SAFE_GENRES
+    : [
+        "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
+        "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
+        "Romance", "Science fiction", "Thriller", "Western"
+      ];
 
   const filteredTitles = useMemo(() => {
     return rawTitles.filter((t) => {
+      if (isKidsMode && !isKidsSafeTitle(t)) {
+        return false;
+      }
       // Genre filter
       if (selectedGenre && !t.genres.some((g) => g.toLowerCase().includes(selectedGenre.toLowerCase()))) {
         return false;
       }
       // Tab filter
       if (activeTab === "highly_rated") {
-        return (t as any).score >= 70 || ["G", "PG", "PG-13"].includes(t.rating || "");
+        return (t as any).score >= 70 || ["G", "PG", "TV-G", "TV-Y", "TV-Y7"].includes(t.rating || "");
       }
       if (activeTab === "new_arrivals") {
         return t.year >= 2020 || t.featured;
@@ -569,7 +664,7 @@ function SearchPage() {
       }
       return true;
     });
-  }, [rawTitles, selectedGenre, activeTab]);
+  }, [rawTitles, selectedGenre, activeTab, isKidsMode]);
 
   return (
     <Shell>
@@ -1611,10 +1706,10 @@ function PublicInfo({ page }: { page: string }) {
       parts: [
         "COMPANY HERITAGE & THE 2026 REBRAND: FamilyFlix was originally established in 2023 under the founding name Movie Source. In 2026, the company officially rebranded to FamilyFlix and entered an exclusive, visionary partnership with DemureGram, expanding into a next-generation streaming ecosystem and developer platform.",
         "EXECUTIVE LEADERSHIP & FOUNDATION: The company was originally created and guided by founder Princeton T. Taylor. Following his disability in 2026, Princeton T. Taylor formally transferred full ownership, executive command, and intellectual property over to Prisandra T. Taylor. Prisandra T. Taylor now serves as the Founder and CEO over the entire DemureGram Foundation, directing the platform's technological expansion, content curation, and global partnerships with compassion, innovation, and an unwavering commitment to accessibility.",
-        "WHAT DEMUREGRAM & DEMURE PLATFORMS INC. STAND FOR: Operating under Demure Platforms Inc. (Privately Held, Founded Oct 2026, headquartered in Union Springs, Alabama, United States; https://demuregram.org), DemureGram is an innovative digital media, entertainment, and technology foundation dedicated to building ethical, high-performance, human-first digital platforms. We believe that timeless cinematic culture and modern streaming technology should belong to everyone without prohibitive monthly fees. Across the Demure Platforms ecosystem, ChatDPI (https://chat.demuregram.com) delivers multimodal image and video synthesis powered by FLUX.2 and Wan2.2 diffusion pipelines alongside Google Vertex AI / Gemini and Cloudflare Workers AI, targeting NVIDIA TensorRT, NIM, and Dynamo-Triton, while Sync and the Developer Platform (https://platform.demuregram.com) provide autonomous full-stack AI engineering.",
+        "WHAT DEMUREGRAM & DEMURE PLATFORMS INC. STAND FOR: Operating under Demure Platforms Inc. (Privately Held, Founded Oct 2026, headquartered in Union Springs, Alabama, United States; https://demuregram.org), DemureGram is an innovative digital media, entertainment, and technology foundation dedicated to building ethical, high-performance, human-first digital platforms. We believe that timeless cinematic culture and modern streaming technology should belong to everyone without prohibitive monthly fees. Across the Demure Platforms ecosystem, ChatDPI (https://chat.demuregram.org) delivers multimodal image and video synthesis powered by FLUX.2 and Wan2.2 diffusion pipelines alongside Google Vertex AI / Gemini and Cloudflare Workers AI, targeting NVIDIA TensorRT, NIM, and Dynamo-Triton, while Sync and the Developer Platform (https://platform.demuregram.org) provide autonomous full-stack AI engineering.",
         "WHAT FAMILYFLIX OFFERS VIEWERS: FamilyFlix (https://familyflix.demuregram.org) provides over 78,300 titles curated across 44 specialized genres and 20 subgenres. Every film and series is verified for legal, commercial public-domain or Creative Commons streaming. We deliver broadcast-quality video streaming, intelligent subtitle delivery, Tubi-style multi-ad break recovery, resume timestamps, and dedicated Kids Modes for family safety.",
         "HOW TO SIGN UP & JOIN: Watching FamilyFlix is 100% Free with zero credit card required. Anyone can instantly stream from any web browser, tablet, or smart TV. By creating a free account, viewers can create personalized adult and kid profiles with over 20 custom 3D avatars, sync Watchlists, and rate titles. For viewers seeking an ad-free experience, an optional FamilyFlix Ad-Free Pro VIP pass ($3.99/mo or $34.99/yr via live PayPal Subscriptions) removes video commercials and unlocks 4K HDR streams, offline downloads, and cross-device cloud watch sync.",
-        "DEVELOPER API PLATFORM & SUBSCRIPTIONS: For third-party software developers, entertainment platforms, and cinema researchers, the FamilyFlix Developer Platform By DemureGram (https://platform.demuregram.com) offers high-performance REST APIs (/v1/titles, /v1/categories, /v1/streaming, /v1/tts) powered by an isolated API Gateway. We offer three developer tiers: (1) Free Starter Tier — 1,000 monthly API calls with standard metadata access; (2) Developer Pro Tier ($29/mo) — 100,000 monthly API calls, webhook delivery, priority SLA, and media streaming endpoints; and (3) Enterprise Tier ($199/mo) — Unlimited API requests, dedicated endpoints, customized rate limits, custom HLS transcoding, and 24/7 engineering support.",
+        "DEVELOPER API PLATFORM & SUBSCRIPTIONS: For third-party software developers, entertainment platforms, and cinema researchers, the FamilyFlix Developer Platform By DemureGram (https://platform.demuregram.org) offers high-performance REST APIs (/v1/titles, /v1/categories, /v1/streaming, /v1/tts) powered by an isolated API Gateway. We offer three developer tiers: (1) Free Starter Tier — 1,000 monthly API calls with standard metadata access; (2) Developer Pro Tier ($29/mo) — 100,000 monthly API calls, webhook delivery, priority SLA, and media streaming endpoints; and (3) Enterprise Tier ($199/mo) — Unlimited API requests, dedicated endpoints, customized rate limits, custom HLS transcoding, and 24/7 engineering support.",
         "COMPLIANCE & LEGAL NOTICE: All third-party motion pictures, promotional artwork, and trademarks remain the property of their respective creators and rights holders. Demure Platforms Inc. / DemureGram Foundation (Union Springs, Alabama, United States) operates under strict adherence to Title 17, United States Code, and international copyright conventions. Contact our team anytime at princeton@demuregram.org, support@familyflix.demuregram.org, or developers@familyflix.demuregram.org."
       ]
     },

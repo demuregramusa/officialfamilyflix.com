@@ -4,36 +4,42 @@ import { Play, Plus, Check, Info, ChevronLeft, ChevronRight, Share2, Volume2, Vo
 import { BackdropArt } from "./art";
 import { MyListButton } from "./my-list-button";
 import { cn } from "@/lib/utils";
+import { isKidsSafeTitle } from "@/lib/kids-filter";
 import type { Title } from "@/lib/catalog-types";
 
 interface HeroCarouselProps {
   titles?: Title[];
+  kidsOnly?: boolean;
 }
 
-let cachedHeroTitles: Title[] = [];
+const cachedHeroTitlesByMode: Record<string, Title[]> = {};
 
-export function HeroCarousel({ titles: propTitles }: HeroCarouselProps = {}) {
-  const [internalTitles, setInternalTitles] = useState<Title[]>(() => cachedHeroTitles);
+export function HeroCarousel({ titles: propTitles, kidsOnly = false }: HeroCarouselProps = {}) {
+  const modeKey = kidsOnly ? "kids" : "standard";
+  const [internalTitles, setInternalTitles] = useState<Title[]>(() => cachedHeroTitlesByMode[modeKey] || []);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setCurrentIndex(0);
     if (!propTitles || propTitles.length === 0) {
-      fetch("/api/v1/home/featured-hero")
+      setInternalTitles(cachedHeroTitlesByMode[modeKey] || []);
+      fetch(`/api/v1/home/featured-hero${kidsOnly ? "?kids=true" : ""}`)
         .then((r) => (r.ok ? r.json() : []))
         .then((data) => {
           if (Array.isArray(data) && data.length > 0) {
-            cachedHeroTitles = data;
+            cachedHeroTitlesByMode[modeKey] = data;
             setInternalTitles(data);
           }
         })
         .catch(console.error);
     }
-  }, [propTitles]);
+  }, [propTitles, kidsOnly, modeKey]);
 
-  const activeTitles = propTitles && propTitles.length > 0 ? propTitles : internalTitles;
+  const rawActiveTitles = propTitles && propTitles.length > 0 ? propTitles : internalTitles;
+  const activeTitles = kidsOnly ? rawActiveTitles.filter(isKidsSafeTitle) : rawActiveTitles;
   const heroTitles = activeTitles.slice(0, 8);
   const current = heroTitles[currentIndex] || heroTitles[0];
 

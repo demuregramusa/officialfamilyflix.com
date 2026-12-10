@@ -4,6 +4,8 @@ import { Search, ChevronRight, Layers, Film, Tv, Sparkles } from "lucide-react";
 import { MAIN_CATEGORIES, CATEGORY_SECTIONS, type CategoryItem } from "@/lib/categories-data";
 import { CategoryIcon } from "./category-icon";
 import { cn } from "@/lib/utils";
+import { useProfile } from "@/lib/profile-context";
+import { ADULT_CATEGORY_SLUGS_FOR_KIDS } from "@/lib/kids-filter";
 
 interface CategorySummaryItem {
   id: string;
@@ -16,16 +18,20 @@ interface CategorySummaryItem {
   counts: { total: number; movies: number; series: number };
 }
 
-let cachedCategoryCounts: Record<string, { total: number; movies: number; series: number }> | null = null;
+const cachedCategoryCountsByMode: Record<string, Record<string, { total: number; movies: number; series: number }>> = {};
 
 export function CategoriesDirectory() {
+  const { isKidsMode } = useProfile();
+  const modeKey = isKidsMode ? "kids" : "standard";
   const [activeSection, setActiveSection] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [countsMap, setCountsMap] = useState<Record<string, { total: number; movies: number; series: number }>>(() => cachedCategoryCounts || {});
-  const [loading, setLoading] = useState(() => !cachedCategoryCounts);
+  const [countsMap, setCountsMap] = useState<Record<string, { total: number; movies: number; series: number }>>(() => cachedCategoryCountsByMode[modeKey] || {});
+  const [loading, setLoading] = useState(() => !cachedCategoryCountsByMode[modeKey]);
 
   useEffect(() => {
-    fetch("/api/v1/categories")
+    setCountsMap(cachedCategoryCountsByMode[modeKey] || {});
+    setLoading(!cachedCategoryCountsByMode[modeKey]);
+    fetch(`/api/v1/categories${isKidsMode ? "?kids=true" : ""}`)
       .then((r) => r.json())
       .then((data) => {
         if (data.categories) {
@@ -33,15 +39,20 @@ export function CategoriesDirectory() {
           for (const c of data.categories) {
             map[c.slug] = c.counts;
           }
-          cachedCategoryCounts = map;
+          cachedCategoryCountsByMode[modeKey] = map;
           setCountsMap(map);
         }
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, []);
+  }, [isKidsMode, modeKey]);
 
   const filtered = MAIN_CATEGORIES.filter((cat) => {
+    if (isKidsMode) {
+      if (ADULT_CATEGORY_SLUGS_FOR_KIDS.has(cat.slug)) return false;
+      const counts = countsMap[cat.slug];
+      if (counts && counts.total === 0) return false;
+    }
     if (activeSection !== "all" && cat.section !== activeSection) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();

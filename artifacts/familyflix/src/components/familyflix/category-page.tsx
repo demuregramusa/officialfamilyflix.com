@@ -49,7 +49,11 @@ interface CategoryResponse {
   }>;
 }
 
+import { useProfile } from "@/lib/profile-context";
+import { isKidsSafeTitle } from "@/lib/kids-filter";
+
 export function CategoryPage({ slug }: { slug: string }) {
+  const { isKidsMode } = useProfile();
   const metaCategory = MAIN_CATEGORIES.find((c) => c.slug === slug);
 
   const [contentType, setContentType] = useState<"all" | "movies" | "series">("all");
@@ -82,6 +86,7 @@ export function CategoryPage({ slug }: { slug: string }) {
 
     const { yearMin, yearMax } = getYearRange(yearFilter);
     const params = new URLSearchParams();
+    if (isKidsMode) params.set("kids", "true");
     if (contentType !== "all") params.set("contentType", contentType);
     if (selectedSubgenre) {
       const subSlug = selectedSubgenre.toLowerCase().replace(/[^a-z0-9]/g, "-");
@@ -100,6 +105,9 @@ export function CategoryPage({ slug }: { slug: string }) {
       })
       .then((json: CategoryResponse) => {
         if (!isCancelled) {
+          if (isKidsMode && Array.isArray(json.items)) {
+            json = { ...json, items: json.items.filter(isKidsSafeTitle) };
+          }
           setData(json);
           setLoading(false);
         }
@@ -114,7 +122,7 @@ export function CategoryPage({ slug }: { slug: string }) {
     return () => {
       isCancelled = true;
     };
-  }, [slug, contentType, selectedSubgenre, yearFilter, sortBy, page]);
+  }, [slug, contentType, selectedSubgenre, yearFilter, sortBy, page, isKidsMode]);
 
   const catName = data?.category?.name || metaCategory?.name || slug;
   const catDesc = data?.category?.description || metaCategory?.description || "Browse top streaming titles on FamilyFlix.";

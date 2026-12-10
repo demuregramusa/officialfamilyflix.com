@@ -1,15 +1,21 @@
 import { pool } from "@workspace/db";
 import { CATEGORIES_DEFINITIONS, SUBGENRES_DEFINITIONS, type CatalogTitleData, type CategoryDefinition } from "./categories";
+import { ADULT_CATEGORY_SLUGS_FOR_KIDS, isKidsSafeTitle } from "./kids-filter";
 import { logger } from "./logger";
 
 class CatalogService {
   private titles: CatalogTitleData[] = [];
+  private kidsTitles: CatalogTitleData[] = [];
   private titlesById: Map<string, CatalogTitleData> = new Map();
   private titlesBySlug: Map<string, CatalogTitleData> = new Map();
   private categoryCounts: Map<string, { total: number; movies: number; series: number }> = new Map();
+  private kidsCategoryCounts: Map<string, { total: number; movies: number; series: number }> = new Map();
   private subgenreCounts: Map<string, number> = new Map();
+  private kidsSubgenreCounts: Map<string, number> = new Map();
   private cachedCuratedRows: Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> | null = null;
+  private cachedKidsCuratedRows: Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> | null = null;
   private cachedHeroTitles: CatalogTitleData[] | null = null;
+  private cachedKidsHeroTitles: CatalogTitleData[] | null = null;
   private isLoaded = false;
   private loadPromise: Promise<void> | null = null;
   private lastLoadedAt = 0;
@@ -106,18 +112,23 @@ class CatalogService {
         };
       });
 
+      const kidsSafeTitles = loadedTitles.filter(isKidsSafeTitle);
+
       this.titles = loadedTitles;
+      this.kidsTitles = kidsSafeTitles;
       this.titlesById.clear();
       this.titlesBySlug.clear();
       this.categoryCounts.clear();
+      this.kidsCategoryCounts.clear();
       this.subgenreCounts.clear();
+      this.kidsSubgenreCounts.clear();
 
       for (const t of loadedTitles) {
         this.titlesById.set(t.id, t);
         this.titlesBySlug.set(t.slug, t);
       }
 
-      // Precalculate counts for all 44 categories
+      // Precalculate counts for all 44 categories (standard + kids-safe)
       for (const cat of CATEGORIES_DEFINITIONS) {
         let moviesCount = 0;
         let seriesCount = 0;
@@ -132,26 +143,54 @@ class CatalogService {
           movies: moviesCount,
           series: seriesCount,
         });
+
+        let kidsMoviesCount = 0;
+        let kidsSeriesCount = 0;
+        if (!ADULT_CATEGORY_SLUGS_FOR_KIDS.has(cat.slug)) {
+          for (const t of kidsSafeTitles) {
+            if (cat.match(t)) {
+              if (t.kind === "movie") kidsMoviesCount++;
+              else if (t.kind === "series") kidsSeriesCount++;
+            }
+          }
+        }
+        this.kidsCategoryCounts.set(cat.slug, {
+          total: kidsMoviesCount + kidsSeriesCount,
+          movies: kidsMoviesCount,
+          series: kidsSeriesCount,
+        });
       }
 
-      // Precalculate counts for all 20 subgenres
+      // Precalculate counts for all 20 subgenres (standard + kids-safe)
       for (const sub of SUBGENRES_DEFINITIONS) {
         let count = 0;
         for (const t of loadedTitles) {
           if (sub.match(t)) count++;
         }
         this.subgenreCounts.set(sub.slug, count);
+
+        let kidsCount = 0;
+        if (!ADULT_CATEGORY_SLUGS_FOR_KIDS.has(sub.slug)) {
+          for (const t of kidsSafeTitles) {
+            if (sub.match(t)) kidsCount++;
+          }
+        }
+        this.kidsSubgenreCounts.set(sub.slug, kidsCount);
       }
 
       this.cachedCuratedRows = null;
+      this.cachedKidsCuratedRows = null;
       this.cachedHeroTitles = null;
-      this.cachedCuratedRows = this.getCuratedRows();
-      this.cachedHeroTitles = this.getFeaturedHeroTitles();
+      this.cachedKidsHeroTitles = null;
+      this.cachedCuratedRows = this.getCuratedRows(false);
+      this.cachedKidsCuratedRows = this.getCuratedRows(true);
+      this.cachedHeroTitles = this.getFeaturedHeroTitles(false);
+      this.cachedKidsHeroTitles = this.getFeaturedHeroTitles(true);
 
       this.isLoaded = true;
       this.lastLoadedAt = Date.now();
       logger.info(
-        { count: this.titles.length, elapsedMs: Date.now() - startTime },
+        { count: this.titles.length, kidsCount: this.kidsTitles.length, elapsedMs: Date.now() - startTime },
         "FamilyFlix catalog loaded and cached successfully",
       );
     } catch (err) {
@@ -161,8 +200,8 @@ class CatalogService {
     }
   }
 
-  public getAllTitles(): CatalogTitleData[] {
-    return this.titles;
+  public getAllTitles(kidsOnly = false): CatalogTitleData[] {
+    return kidsOnly ? this.kidsTitles : this.titles;
   }
 
   public getTitleById(id: string): CatalogTitleData | undefined {
@@ -173,12 +212,13 @@ class CatalogService {
     return this.titlesBySlug.get(slug);
   }
 
-  public searchTitles(query: string, limit = 5): CatalogTitleData[] {
+  public searchTitles(query: string, limit = 5, kidsOnly = false): CatalogTitleData[] {
     if (!query || !query.trim()) return [];
     const q = query.toLowerCase().trim();
+    const poolTitles = this.getAllTitles(kidsOnly);
 
     const scored: { title: CatalogTitleData; score: number }[] = [];
-    for (const title of this.titles) {
+    for (const title of poolTitles) {
       const name = title.name.toLowerCase();
       const slug = title.slug.toLowerCase();
       let matchScore = 0;
@@ -208,7 +248,7 @@ class CatalogService {
     return scored.slice(0, limit).map((s) => s.title);
   }
 
-  public getCategorySummary(): Array<{
+  public getCategorySummary(kidsOnly = false): Array<{
     id: string;
     name: string;
     slug: string;
@@ -218,7 +258,16 @@ class CatalogService {
     subgenres: string[];
     counts: { total: number; movies: number; series: number };
   }> {
-    return CATEGORIES_DEFINITIONS.map((cat) => ({
+    const countsMap = kidsOnly ? this.kidsCategoryCounts : this.categoryCounts;
+    const list = kidsOnly
+      ? CATEGORIES_DEFINITIONS.filter((cat) => {
+          if (ADULT_CATEGORY_SLUGS_FOR_KIDS.has(cat.slug)) return false;
+          const counts = countsMap.get(cat.slug);
+          return Boolean(counts && counts.total > 0);
+        })
+      : CATEGORIES_DEFINITIONS;
+
+    return list.map((cat) => ({
       id: cat.id,
       name: cat.name,
       slug: cat.slug,
@@ -226,23 +275,27 @@ class CatalogService {
       contentType: cat.contentType,
       icon: cat.icon,
       subgenres: cat.subgenres,
-      counts: this.categoryCounts.get(cat.slug) || { total: 0, movies: 0, series: 0 },
+      counts: countsMap.get(cat.slug) || { total: 0, movies: 0, series: 0 },
     }));
   }
 
-  public getSubgenreSummary(): Array<{
+  public getSubgenreSummary(kidsOnly = false): Array<{
     id: string;
     name: string;
     slug: string;
     description: string;
     count: number;
   }> {
-    return SUBGENRES_DEFINITIONS.map((sub) => ({
+    const countsMap = kidsOnly ? this.kidsSubgenreCounts : this.subgenreCounts;
+    const list = kidsOnly
+      ? SUBGENRES_DEFINITIONS.filter((sub) => !ADULT_CATEGORY_SLUGS_FOR_KIDS.has(sub.slug) && (countsMap.get(sub.slug) || 0) > 0)
+      : SUBGENRES_DEFINITIONS;
+    return list.map((sub) => ({
       id: sub.id,
       name: sub.name,
       slug: sub.slug,
       description: sub.description,
-      count: this.subgenreCounts.get(sub.slug) || 0,
+      count: countsMap.get(sub.slug) || 0,
     }));
   }
 
@@ -256,6 +309,7 @@ class CatalogService {
       sort?: "popular" | "recent" | "score" | "title";
       page?: number;
       limit?: number;
+      kidsOnly?: boolean;
     } = {},
   ): {
     category: CategoryDefinition | undefined;
@@ -279,7 +333,20 @@ class CatalogService {
       };
     }
 
-    let matched = this.titles.filter(category.match);
+    if (options.kidsOnly && ADULT_CATEGORY_SLUGS_FOR_KIDS.has(category.slug)) {
+      return {
+        category,
+        total: 0,
+        moviesCount: 0,
+        seriesCount: 0,
+        page: options.page || 1,
+        limit: options.limit || 40,
+        items: [],
+      };
+    }
+
+    const poolTitles = this.getAllTitles(Boolean(options.kidsOnly));
+    let matched = poolTitles.filter(category.match);
 
     const moviesCount = matched.filter((t) => t.kind === "movie").length;
     const seriesCount = matched.filter((t) => t.kind === "series").length;
@@ -336,12 +403,15 @@ class CatalogService {
   }
 
   // -------------------------------------------------------------
-  // HOMEPAGE CURATED ROWS (All 22 requested collections)
+  // HOMEPAGE CURATED ROWS (All 22 requested collections or Kids-safe rows)
   // -------------------------------------------------------------
-  public getCuratedRows(): Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> {
-    if (this.cachedCuratedRows) return this.cachedCuratedRows;
-    const movies = this.titles.filter((t) => t.kind === "movie");
-    const series = this.titles.filter((t) => t.kind === "series");
+  public getCuratedRows(kidsOnly = false): Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> {
+    if (kidsOnly && this.cachedKidsCuratedRows) return this.cachedKidsCuratedRows;
+    if (!kidsOnly && this.cachedCuratedRows) return this.cachedCuratedRows;
+
+    const sourceTitles = this.getAllTitles(kidsOnly);
+    const movies = sourceTitles.filter((t) => t.kind === "movie");
+    const series = sourceTitles.filter((t) => t.kind === "series");
     const buildRow = (
       title: string,
       subtitle: string,
@@ -354,6 +424,76 @@ class CatalogService {
       totalCount: pool.length,
       items: pool.slice(0, 20),
     });
+
+    if (kidsOnly) {
+      const animated = sourceTitles.filter((t) => t.genres.includes("Animation"));
+      const familyFavs = sourceTitles.filter((t) => t.genres.includes("Family") || t.genres.includes("Animation") || t.genres.includes("Kids"));
+      const rows: Record<string, { title: string; subtitle?: string; slug?: string; totalCount: number; items: CatalogTitleData[] }> = {
+        "trending-movies": buildRow(
+          "Trending Kids Movies",
+          "Most watched animated and family films on FamilyFlix Kids",
+          "family-movies",
+          [...movies].sort((a, b) => b.score - a.score || (b.year || 0) - (a.year || 0)),
+        ),
+        "trending-tv": buildRow(
+          "Kids TV Shows & Specials",
+          "Family-friendly series, specials, and youth entertainment",
+          "kids-shows",
+          [...series].sort((a, b) => (b.year || 0) - (a.year || 0)),
+        ),
+        "family-favorites": buildRow(
+          "Family Favorites",
+          "Wholesome animation, animal tales, and feel-good adventures",
+          "family-movies",
+          familyFavs,
+        ),
+        "animated-worlds": buildRow(
+          "Animated Adventures",
+          "Colorful worlds, talking animals, and fun journeys",
+          "animation",
+          animated,
+        ),
+        "comedy-favorites": buildRow(
+          "Kids Laughs & Comedies",
+          "Silly slapstick, family comedies, and lighthearted fun",
+          "comedy",
+          sourceTitles.filter((t) => t.genres.includes("Comedy")),
+        ),
+        "popular-anime": buildRow(
+          "Kids & Family Anime",
+          "All-ages Japanese animation and fantasy quests",
+          "anime",
+          animated.filter((t) => /anime|manga|japan|tokyo|magic|adventure|ghibli|spirited/i.test(t.name + " " + t.synopsis)),
+        ),
+        "top-documentaries": buildRow(
+          "Nature & Animals for Kids",
+          "Wildlife wonders, oceans, and kid-safe discovery",
+          "nature",
+          sourceTitles.filter((t) => t.genres.includes("Documentary")),
+        ),
+        "new-releases": buildRow(
+          "New Kids Releases",
+          "Recent family-friendly movies and animated favorites",
+          "new-releases",
+          sourceTitles.filter((t) => t.year && t.year >= 2018),
+        ),
+        "classic-movies": buildRow(
+          "Classic Kids Films",
+          "Beloved golden-age family classics for every generation",
+          "classics",
+          movies.filter((t) => t.year && t.year <= 1985),
+        ),
+        "top-rated-movies": buildRow(
+          "Top-Rated Kids Movies",
+          "Highest rated kid-safe films in our catalog",
+          "top-rated-movies",
+          [...movies].sort((a, b) => b.score - a.score),
+        ),
+      };
+      return Object.fromEntries(
+        Object.entries(rows).filter(([, row]) => row.items.length > 0),
+      );
+    }
 
     return {
       "trending-movies": buildRow(
@@ -494,15 +634,18 @@ class CatalogService {
   // -------------------------------------------------------------
   // FEATURED HERO CAROUSEL (5-8 high impact items)
   // -------------------------------------------------------------
-  public getFeaturedHeroTitles(): CatalogTitleData[] {
-    if (this.cachedHeroTitles) return this.cachedHeroTitles;
-    const featured = this.titles.filter((t) => t.featured && t.backdropUrl);
+  public getFeaturedHeroTitles(kidsOnly = false): CatalogTitleData[] {
+    if (kidsOnly && this.cachedKidsHeroTitles) return this.cachedKidsHeroTitles;
+    if (!kidsOnly && this.cachedHeroTitles) return this.cachedHeroTitles;
+
+    const sourceTitles = this.getAllTitles(kidsOnly);
+    const featured = sourceTitles.filter((t) => t.featured && t.backdropUrl);
     if (featured.length >= 6) {
       return featured.slice(0, 8);
     }
     // Supplement with high-score, rich-backdrop titles
-    const highScores = this.titles
-      .filter((t) => !t.featured && t.backdropUrl && t.score >= 70 && t.synopsis.length > 50)
+    const highScores = sourceTitles
+      .filter((t) => !t.featured && t.backdropUrl && t.score >= (kidsOnly ? 60 : 70) && t.synopsis.length > 50)
       .slice(0, 8 - featured.length);
     return [...featured, ...highScores];
   }
@@ -517,8 +660,11 @@ class CatalogService {
     dislikedSlugs?: string[];
     favoriteGenres?: string[];
     limit?: number;
+    kidsOnly?: boolean;
   }): { recommended: CatalogTitleData[]; becauseYouWatched?: { title: CatalogTitleData; recommendations: CatalogTitleData[] } } {
     const limit = options.limit || 20;
+    const kidsOnly = Boolean(options.kidsOnly);
+    const sourceTitles = this.getAllTitles(kidsOnly);
     const dislikedSet = new Set(options.dislikedSlugs || []);
     const historySet = new Set(options.historySlugs || []);
     const likedSet = new Set(options.likedSlugs || []);
@@ -546,8 +692,8 @@ class CatalogService {
       }
     }
 
-    // 2. Score top candidate pool with repeat suppression (fast O(1) slice of highest-seeded titles)
-    const candidatePool = this.titles.slice(0, 500);
+    // 2. Score top candidate pool with repeat suppression
+    const candidatePool = sourceTitles.slice(0, 500);
     const candidates = candidatePool.filter((t) => !dislikedSet.has(t.slug));
 
     const scored = candidates.map((t) => {
@@ -578,8 +724,8 @@ class CatalogService {
     if (options.historySlugs && options.historySlugs.length > 0) {
       const seedSlug = options.historySlugs[0];
       const seedTitle = this.titlesBySlug.get(seedSlug);
-      if (seedTitle) {
-        const similar = this.titles
+      if (seedTitle && (!kidsOnly || isKidsSafeTitle(seedTitle))) {
+        const similar = sourceTitles
           .filter((t) => t.slug !== seedSlug && !historySet.has(t.slug) && t.genres.some((g) => seedTitle.genres.includes(g)))
           .sort((a, b) => b.score - a.score)
           .slice(0, 15);
@@ -601,6 +747,7 @@ class CatalogService {
     genre?: string;
     offset?: number;
     limit?: number;
+    kidsOnly?: boolean;
   }): {
     titles: Array<{
       id: string;
@@ -610,13 +757,15 @@ class CatalogService {
       synopsis: string;
       year: number;
       genres: string[];
+      rating?: string | null;
+      score: number;
       creatorAttribution: string;
       posterUrl: string | null;
       featured: boolean;
     }>;
     total: number;
   } {
-    let matched = this.titles;
+    let matched = this.getAllTitles(Boolean(options.kidsOnly));
 
     if (options.kind) {
       matched = matched.filter((t) => t.kind === options.kind);
@@ -651,6 +800,8 @@ class CatalogService {
       synopsis: t.synopsis,
       year: t.year ?? 0,
       genres: t.genres,
+      rating: t.rating ?? null,
+      score: t.score,
       creatorAttribution: t.creatorAttribution || `${t.name} (${t.year || 2026})`,
       posterUrl: t.posterUrl || null,
       featured: Boolean(t.featured),

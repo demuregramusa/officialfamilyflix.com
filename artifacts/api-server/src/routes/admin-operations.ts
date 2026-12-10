@@ -27,6 +27,7 @@ import {
   db,
   mediaRights,
   movies,
+  pool,
   repeatInfringers,
   siteSettings,
   user,
@@ -1038,6 +1039,246 @@ router.patch("/admin/staff/:id", requireCapability("staff.manage"), async (reque
     const [row] = await db.select().from(user).where(eq(user.id, params.data.id)).limit(1);
     if (!row) {
       response.status(404).json({ error: "Staff account not found." });
+      return;
+    }
+    response.json(staffSummary(row));
+  } catch (error) {
+    response.status(400).json({ error: errorMessage(error) });
+  }
+});
+
+router.get("/admin/users", requireCapability("staff.manage"), async (request, response) => {
+  const search = typeof request.query.search === "string" ? request.query.search.trim().toLowerCase() : "";
+  const roleFilter = typeof request.query.role === "string" ? request.query.role.trim().toLowerCase() : "";
+
+  const usersRes = await pool.query<{
+    id: string;
+    name: string;
+    email: string;
+    role: string | null;
+    banned: boolean | null;
+    ban_reason: string | null;
+    email_verified: boolean;
+    created_at: Date;
+    sub_id: string | null;
+    plan_slug: string | null;
+    tier: string | null;
+    provider: string | null;
+    sub_status: string | null;
+    paypal_subscription_id: string | null;
+    current_period_end: Date | null;
+    last_event_type: string | null;
+    metadata_json: Record<string, unknown> | null;
+  }>(`
+    SELECT
+      u.id,
+      u.name,
+      u.email,
+      u.role,
+      u.banned,
+      u.ban_reason,
+      u.email_verified,
+      u.created_at,
+      sub.id AS sub_id,
+      sub.plan_slug,
+      sub.tier,
+      sub.provider,
+      sub.status AS sub_status,
+      sub.paypal_subscription_id,
+      sub.current_period_end,
+      sub.last_event_type,
+      sub.metadata_json
+    FROM "user" u
+    LEFT JOIN LATERAL (
+      SELECT s.*
+      FROM user_subscriptions s
+      WHERE s.user_id = u.id OR LOWER(s.email) = LOWER(u.email)
+      ORDER BY (s.status = 'active') DESC, s.updated_at DESC
+      LIMIT 1
+    ) sub ON TRUE
+    UNION ALL
+    SELECT
+      s.user_id AS id,
+      COALESCE(SPLIT_PART(s.email, '@', 1), 'Subscriber') AS name,
+      s.email,
+      'user' AS role,
+      FALSE AS banned,
+      NULL AS ban_reason,
+      FALSE AS email_verified,
+      s.created_at,
+      s.id AS sub_id,
+      s.plan_slug,
+      s.tier,
+      s.provider,
+      s.status AS sub_status,
+      s.paypal_subscription_id,
+      s.current_period_end,
+      s.last_event_type,
+      s.metadata_json
+    FROM user_subscriptions s
+    WHERE NOT EXISTS (
+      SELECT 1 FROM "user" u WHERE u.id = s.user_id OR LOWER(u.email) = LOWER(s.email)
+    )
+    ORDER BY created_at DESC
+    LIMIT 1000
+  `).catch(async () => {
+    // Fallback if user_subscriptions table has not been initialized yet
+    const rows = await db.select().from(user).orderBy(desc(user.createdAt)).limit(1000);
+    return {
+      rows: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        role: r.role,
+        banned: r.banned,
+        ban_reason: r.banReason,
+        email_verified: r.emailVerified,
+        created_at: r.createdAt,
+        sub_id: null,
+        plan_slug: null,
+        tier: null,
+        provider: null,
+        sub_status: null,
+        paypal_subscription_id: null,
+        current_period_end: null,
+        last_event_type: null,
+        metadata_json: null,
+      })),
+    };
+  });
+
+  const mapped = usersRes.rows.map((r) => {
+    const rawPrice = r.metadata_json && typeof r.metadata_json.priceUsd === "number"
+      ? r.metadata_json.priceUsd
+      : r.plan_slug === "demure-one-pro"
+      ? 12.99
+      : r.plan_slug === "familyflix-family"
+      ? 6.99
+      : r.plan_slug === "familyflix-pro"
+      ? 3.99
+      : null;
+    return {
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      role: (r.role || "user") as "admin" | "moderator" | "user",
+      banned: Boolean(r.banned),
+      banReason: r.ban_reason || null,
+      emailVerified: Boolean(r.email_verified),
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      subscription: r.plan_slug || r.sub_status
+        ? {
+            id: r.sub_id,
+            planSlug: r.plan_slug || "familyflix-pro",
+            tier: r.tier || "pro",
+            provider: r.provider || "paypal",
+            status: r.sub_status || "pending",
+            priceUsd: rawPrice,
+            paypalSubscriptionId: r.paypal_subscription_id,
+            currentPeriodEnd:
+              r.current_period_end instanceof Date
+                ? r.current_period_end.toISOString()
+                : r.current_period_end
+                ? String(r.current_period_end)
+                : null,
+            lastEventType: r.last_event_type,
+          }
+        : null,
+    };
+  });
+
+  const filtered = mapped.filter((u) => {
+    if (roleFilter && roleFilter !== "all") {
+      if (roleFilter === "subscribed") {
+        if (u.subscription?.status !== "active") return false;
+      } else if (u.role.toLowerCase() !== roleFilter) {
+        return false;
+      }
+    }
+    if (search) {
+      const hay = `${u.name} ${u.email} ${u.role} ${u.subscription?.planSlug || ""} ${u.subscription?.status || ""}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  response.json({
+    users: filtered,
+    summary: {
+      totalUsers: mapped.length,
+      activeSubscribers: mapped.filter((u) => u.subscription?.status === "active").length,
+      pendingSubscribers: mapped.filter((u) => u.subscription && u.subscription.status !== "active").length,
+      staffCount: mapped.filter((u) => u.role === "admin" || u.role === "moderator").length,
+    },
+  });
+});
+
+router.patch("/admin/users/:id", requireCapability("staff.manage"), async (request, response) => {
+  const userId = String(request.params.id || "").trim();
+  if (!userId) {
+    response.status(400).json({ error: "User ID is required." });
+    return;
+  }
+  const { action, role, reason, password } = (request.body || {}) as {
+    action?: "role" | "ban" | "unban" | "password";
+    role?: "admin" | "moderator" | "user";
+    reason?: string;
+    password?: string;
+  };
+  if (!action) {
+    response.status(400).json({ error: "Action is required." });
+    return;
+  }
+  if (
+    userId === response.locals.session.user.id &&
+    (action === "ban" || (action === "role" && role !== "admin"))
+  ) {
+    response.status(400).json({ error: "You cannot disable your own administrator access." });
+    return;
+  }
+  if (action === "ban" || (action === "role" && role !== "admin")) {
+    const [target] = await db.select({ role: user.role }).from(user).where(eq(user.id, userId)).limit(1);
+    if (target?.role === "admin") {
+      const [activeAdmins] = await db.select({ count: sql<number>`count(*)::int` })
+        .from(user)
+        .where(and(eq(user.role, "admin"), eq(user.banned, false)));
+      if (countOf(activeAdmins) <= 1) {
+        response.status(409).json({ error: "Keep at least one active administrator before removing this role or access." });
+        return;
+      }
+    }
+  }
+  const headers = fromNodeHeaders(request.headers);
+  try {
+    if (action === "role") {
+      if (!role || !["admin", "moderator", "user"].includes(role)) {
+        response.status(400).json({ error: "Choose a valid role (user, moderator, or admin)." });
+        return;
+      }
+      await db.update(user).set({ role }).where(eq(user.id, userId));
+    } else if (action === "ban") {
+      await auth.api.banUser({
+        body: { userId, banReason: reason ?? "Disabled by an administrator." },
+        headers,
+      });
+    } else if (action === "unban") {
+      await auth.api.unbanUser({ body: { userId }, headers });
+    } else if (action === "password") {
+      if (!password || password.length < 10) {
+        response.status(400).json({ error: "Enter a new password (at least 10 characters)." });
+        return;
+      }
+      await auth.api.setUserPassword({
+        body: { userId, newPassword: password },
+        headers,
+      });
+    }
+    await logAudit(response.locals.session, `user.${action}`, "user", userId, {
+      role: action === "role" ? role : undefined,
+    });
+    const [row] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
+    if (!row) {
+      response.status(404).json({ error: "User account not found." });
       return;
     }
     response.json(staffSummary(row));
