@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "wouter";
 import {
   User,
@@ -166,7 +167,7 @@ export function ProfileMenu({
 
         {/* Dropdown Popover */}
         {dropdownOpen ? (
-          <div className="absolute right-0 top-full z-50 mt-2 w-[288px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/10 bg-[#12161b]/95 p-2.5 font-sans shadow-2xl backdrop-blur-2xl animate-fade-in">
+          <div className="absolute right-0 top-full z-[110] mt-2 w-[288px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-5.5rem)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0e1218]/[0.98] p-2.5 font-sans shadow-2xl backdrop-blur-2xl animate-fade-in">
             {/* Popover Header */}
             <div className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#a8a8a8]">
@@ -373,160 +374,169 @@ export function ProfileMenu({
       </div>
 
       {/* -------------------- TUBI CREATE PROFILE MODAL -------------------- */}
-      {modalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0c1014]/85 p-4 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-md rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-2xl">
-            {/* Modal Close Button */}
-            <button
-              type="button"
+      {modalOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[120] flex items-center justify-center bg-[#0c1014]/85 p-4 backdrop-blur-md animate-fade-in"
               onClick={() => setModalOpen(false)}
-              className="absolute right-4 top-4 grid size-8 place-items-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
-              aria-label="Close modal"
             >
-              <X className="size-5" />
-            </button>
-
-            {/* Header */}
-            <div className="flex items-center gap-3">
               <div
-                className="grid size-12 place-items-center rounded-2xl shadow-lg"
-                style={{ background: selectedColor }}
+                className="relative max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
               >
-                <ProfileIcon icon={selectedIcon} className="size-6 text-white" />
-              </div>
-              <div>
-                <h3 className="text-xl font-bold text-[#f5f5f5]">Create Profile</h3>
-                <p className="text-xs text-[#a8a8a8]">Customize viewing preferences and age settings</p>
-              </div>
-            </div>
-
-            <form onSubmit={handleCreateProfile} className="mt-6 space-y-5">
-              {/* Profile Name */}
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#a8a8a8]">
-                  Profile Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Kids, Alex, Family Room"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="w-full rounded-xl border border-white/12 bg-[#0c1014] px-4 py-2.5 text-sm text-[#f5f5f5] placeholder-white/30 outline-none transition focus:border-[#0095f6] focus:ring-1 focus:ring-[#0095f6]"
-                />
-              </div>
-
-              {/* Kids Mode Toggle */}
-              <div className="flex items-start justify-between gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-amber-300">Kids Mode</span>
-                    <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-semibold uppercase text-black">
-                      Safe
-                    </span>
-                  </div>
-                  <p className="text-xs text-white/60">
-                    Only shows family-friendly movies, animation, and TV-Y / PG content. Automatically hides mature titles.
-                  </p>
-                </div>
-                <label className="relative mt-1 inline-flex shrink-0 cursor-pointer items-center">
-                  <input
-                    type="checkbox"
-                    checked={newIsKids}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setNewIsKids(next);
-                      if (next) {
-                        setSelectedColor(AVATAR_COLORS[1].bg);
-                        setSelectedIcon("sparkles");
-                      }
-                    }}
-                    className="peer sr-only"
-                  />
-                  <div className="peer h-6 w-11 rounded-full bg-white/20 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-400 peer-checked:after:translate-x-full peer-checked:after:bg-black" />
-                </label>
-              </div>
-
-              {/* Avatar Color Picker */}
-              <div>
-                <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-[#a8a8a8]">
-                  Avatar Color
-                </label>
-                <div className="grid grid-cols-6 gap-2">
-                  {AVATAR_COLORS.map((col) => {
-                    const isSelected = selectedColor === col.bg;
-                    return (
-                      <button
-                        key={col.id}
-                        type="button"
-                        onClick={() => setSelectedColor(col.bg)}
-                        aria-label={col.label}
-                        className={cn(
-                          "relative aspect-square rounded-xl shadow-md transition hover:scale-110 active:scale-95",
-                          isSelected ? "ring-2 ring-white ring-offset-2 ring-offset-[#12161b]" : "opacity-80"
-                        )}
-                        style={{ background: col.bg }}
-                      >
-                        {isSelected ? (
-                          <div className="grid h-full place-items-center">
-                            <Check className="size-4 text-white drop-shadow" />
-                          </div>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Avatar Icon Picker */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-white/70 mb-2">
-                  Avatar Icon
-                </label>
-                <div className="grid grid-cols-6 gap-2">
-                  {AVATAR_ICONS.map((item) => {
-                    const isSelected = selectedIcon === item.id;
-                    const IconComp = item.Icon;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setSelectedIcon(item.id)}
-                        aria-label={item.label}
-                        className={cn(
-                          "grid aspect-square place-items-center rounded-xl border transition hover:scale-105 active:scale-95",
-                          isSelected
-                            ? "border-purple-400 bg-purple-500/20 text-purple-300"
-                            : "border-white/10 bg-white/[0.04] text-white/60 hover:border-white/20 hover:text-white"
-                        )}
-                      >
-                        <IconComp className="size-5" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Modal Actions */}
-              <div className="mt-6 flex items-center justify-end gap-3 pt-4 border-t border-white/10">
+                {/* Modal Close Button */}
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="rounded-full px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white/70 transition hover:bg-white/10 hover:text-white"
+                  className="absolute right-4 top-4 grid size-8 place-items-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
+                  aria-label="Close modal"
                 >
-                  Cancel
+                  <X className="size-5" />
                 </button>
-                <button
-                  type="submit"
-                  className="rounded-full bg-gradient-to-r from-purple-500 to-indigo-600 px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-lg transition hover:brightness-110 active:scale-95"
-                >
-                  Save Profile
-                </button>
+
+                {/* Header */}
+                <div className="flex items-center gap-3">
+                  <div
+                    className="grid size-12 place-items-center rounded-2xl shadow-lg"
+                    style={{ background: selectedColor }}
+                  >
+                    <ProfileIcon icon={selectedIcon} className="size-6 text-white" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-bold text-[#f5f5f5]">Create Profile</h3>
+                    <p className="text-xs text-[#a8a8a8]">Customize viewing preferences and age settings</p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCreateProfile} className="mt-6 space-y-5">
+                  {/* Profile Name */}
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#a8a8a8]">
+                      Profile Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Kids, Alex, Family Room"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      className="w-full rounded-xl border border-white/12 bg-[#0c1014] px-4 py-2.5 text-sm text-[#f5f5f5] placeholder-white/30 outline-none transition focus:border-[#0095f6] focus:ring-1 focus:ring-[#0095f6]"
+                    />
+                  </div>
+
+                  {/* Kids Mode Toggle */}
+                  <div className="flex items-start justify-between gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-4">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-amber-300">Kids Mode</span>
+                        <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-semibold uppercase text-black">
+                          Safe
+                        </span>
+                      </div>
+                      <p className="text-xs text-white/60">
+                        Only shows family-friendly movies, animation, and TV-Y / PG content. Automatically hides mature titles.
+                      </p>
+                    </div>
+                    <label className="relative mt-1 inline-flex shrink-0 cursor-pointer items-center">
+                      <input
+                        type="checkbox"
+                        checked={newIsKids}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setNewIsKids(next);
+                          if (next) {
+                            setSelectedColor(AVATAR_COLORS[1].bg);
+                            setSelectedIcon("sparkles");
+                          }
+                        }}
+                        className="peer sr-only"
+                      />
+                      <div className="peer h-6 w-11 rounded-full bg-white/20 after:absolute after:left-[2px] after:top-[2px] after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:bg-amber-400 peer-checked:after:translate-x-full peer-checked:after:bg-black" />
+                    </label>
+                  </div>
+
+                  {/* Avatar Color Picker */}
+                  <div>
+                    <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-[#a8a8a8]">
+                      Avatar Color
+                    </label>
+                    <div className="grid grid-cols-6 gap-2">
+                      {AVATAR_COLORS.map((col) => {
+                        const isSelected = selectedColor === col.bg;
+                        return (
+                          <button
+                            key={col.id}
+                            type="button"
+                            onClick={() => setSelectedColor(col.bg)}
+                            aria-label={col.label}
+                            className={cn(
+                              "relative aspect-square rounded-xl shadow-md transition hover:scale-110 active:scale-95",
+                              isSelected ? "ring-2 ring-white ring-offset-2 ring-offset-[#12161b]" : "opacity-80"
+                            )}
+                            style={{ background: col.bg }}
+                          >
+                            {isSelected ? (
+                              <div className="grid h-full place-items-center">
+                                <Check className="size-4 text-white drop-shadow" />
+                              </div>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Avatar Icon Picker */}
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-white/70 mb-2">
+                      Avatar Icon
+                    </label>
+                    <div className="grid grid-cols-6 gap-2">
+                      {AVATAR_ICONS.map((item) => {
+                        const isSelected = selectedIcon === item.id;
+                        const IconComp = item.Icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setSelectedIcon(item.id)}
+                            aria-label={item.label}
+                            className={cn(
+                              "grid aspect-square place-items-center rounded-xl border transition hover:scale-105 active:scale-95",
+                              isSelected
+                                ? "border-purple-400 bg-purple-500/20 text-purple-300"
+                                : "border-white/10 bg-white/[0.04] text-white/60 hover:border-white/20 hover:text-white"
+                            )}
+                          >
+                            <IconComp className="size-5" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Modal Actions */}
+                  <div className="mt-6 flex items-center justify-end gap-3 pt-4 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setModalOpen(false)}
+                      className="rounded-full px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white/70 transition hover:bg-white/10 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-full bg-gradient-to-r from-purple-500 to-indigo-600 px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-lg transition hover:brightness-110 active:scale-95"
+                    >
+                      Save Profile
+                    </button>
+                  </div>
+                </form>
               </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   );
 }
