@@ -107,7 +107,15 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
     try {
       localStorage.setItem(scopedKey(VOICE_KEY_PREFIX, userScope), JSON.stringify(enabled));
     } catch {}
-  }, [userScope]);
+    if (userId) {
+      fetch("/api/user/profile-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ voiceChatEnabled: enabled }),
+      }).catch(() => {});
+    }
+  }, [userId, userScope]);
 
   const [humanVoice, setHumanVoiceState] = useState<string>(() => {
     try {
@@ -122,7 +130,15 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
     try {
       localStorage.setItem(scopedKey(HUMAN_VOICE_KEY_PREFIX, userScope), v);
     } catch {}
-  }, [userScope]);
+    if (userId) {
+      fetch("/api/user/profile-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ humanVoice: v }),
+      }).catch(() => {});
+    }
+  }, [userId, userScope]);
 
   const isAdmin = session?.user?.role === "admin";
   const isAuthenticated = Boolean(userId);
@@ -193,6 +209,25 @@ export function SubscriptionProvider({ children }: { children: React.ReactNode }
 
     let cancelled = false;
     refreshSubscription();
+
+    fetch("/api/user/profile-settings", { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (typeof data.voiceChatEnabled === "boolean") {
+          setVoiceChatEnabledState(data.voiceChatEnabled);
+          try {
+            localStorage.setItem(scopedKey(VOICE_KEY_PREFIX, userScope), JSON.stringify(data.voiceChatEnabled));
+          } catch {}
+        }
+        if (typeof data.humanVoice === "string" && data.humanVoice.trim()) {
+          setHumanVoiceState(data.humanVoice.trim());
+          try {
+            localStorage.setItem(scopedKey(HUMAN_VOICE_KEY_PREFIX, userScope), data.humanVoice.trim());
+          } catch {}
+        }
+      })
+      .catch(() => {});
 
     fetch("/api/user/pre-orders", { credentials: "include", cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))

@@ -1,11 +1,156 @@
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { SaveUserPreferencesBody } from "@workspace/api-zod";
 import { db, user } from "@workspace/db";
 import { getRequestSession, requireSession } from "../lib/auth-middleware";
 import { getUserActiveSubscription } from "../lib/paypal-billing";
 
 const router = Router();
+
+let ensuredProfileSettingsTable = false;
+async function ensureProfileSettingsTable() {
+  if (ensuredProfileSettingsTable) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS user_account_settings (
+      user_id TEXT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+      profiles_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      active_profile_id TEXT,
+      voice_chat_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      human_voice TEXT NOT NULL DEFAULT 'emma',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  ensuredProfileSettingsTable = true;
+}
+
+router.get("/user/profile-settings", requireSession, async (_request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const session = response.locals.session;
+  await ensureProfileSettingsTable();
+  const [userRow] = await db
+    .select({ name: user.name })
+    .from(user)
+    .where(eq(user.id, session.user.id))
+    .limit(1);
+  const res = await db.execute(sql`
+    SELECT profiles_json, active_profile_id, voice_chat_enabled, human_voice
+    FROM user_account_settings
+    WHERE user_id = ${session.user.id}
+    LIMIT 1
+  `);
+  const row = (res.rows?.[0] ?? null) as {
+    profiles_json?: unknown;
+    active_profile_id?: string | null;
+    voice_chat_enabled?: boolean | null;
+    human_voice?: string | null;
+  } | null;
+
+  response.json({
+    name: userRow?.name ?? session.user.name,
+    profiles: Array.isArray(row?.profiles_json) ? row.profiles_json : null,
+    activeProfileId: row?.active_profile_id ?? null,
+    voiceChatEnabled:
+      typeof row?.voice_chat_enabled === "boolean"
+        ? row.voice_chat_enabled
+        : true,
+    humanVoice: row?.human_voice?.trim() || "emma",
+  });
+});
+
+router.put("/user/profile-settings", requireSession, async (request, response) => {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Cookie");
+  const session = response.locals.session;
+  await ensureProfileSettingsTable();
+  const body = (request.body ?? {}) as {
+    name?: string;
+    profiles?: unknown[];
+    activeProfileId?: string | null;
+    voiceChatEnabled?: boolean;
+    humanVoice?: string;
+  };
+
+  if (typeof body.name === "string") {
+    const cleanName = body.name.trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      response.status(400).json({ error: "Display name must be between 2 and 80 characters." });
+      return;
+    }
+    await db
+      .update(user)
+      .set({ name: cleanName, updatedAt: new Date() })
+      .where(eq(user.id, session.user.id));
+  }
+
+  const existingRes = await db.execute(sql`
+    SELECT profiles_json, active_profile_id, voice_chat_enabled, human_voice
+    FROM user_account_settings
+    WHERE user_id = ${session.user.id}
+    LIMIT 1
+  `);
+  const existing = (existingRes.rows?.[0] ?? null) as {
+    profiles_json?: unknown;
+    active_profile_id?: string | null;
+    voice_chat_enabled?: boolean | null;
+    human_voice?: string | null;
+  } | null;
+
+  const profiles = Array.isArray(body.profiles)
+    ? body.profiles.slice(0, 6)
+    : Array.isArray(existing?.profiles_json)
+      ? existing.profiles_json
+      : [];
+  const activeProfileId =
+    typeof body.activeProfileId === "string"
+      ? body.activeProfileId
+      : (existing?.active_profile_id ?? null);
+  const voiceChatEnabled =
+    typeof body.voiceChatEnabled === "boolean"
+      ? body.voiceChatEnabled
+      : typeof existing?.voice_chat_enabled === "boolean"
+        ? existing.voice_chat_enabled
+        : true;
+  const humanVoice =
+    typeof body.humanVoice === "string" && body.humanVoice.trim()
+      ? body.humanVoice.trim().slice(0, 40)
+      : existing?.human_voice?.trim() || "emma";
+
+  await db.execute(sql`
+    INSERT INTO user_account_settings (
+      user_id, profiles_json, active_profile_id, voice_chat_enabled, human_voice, updated_at
+    )
+    VALUES (
+      ${session.user.id},
+      ${JSON.stringify(profiles)}::jsonb,
+      ${activeProfileId},
+      ${voiceChatEnabled},
+      ${humanVoice},
+      NOW()
+    )
+    ON CONFLICT (user_id) DO UPDATE SET
+      profiles_json = EXCLUDED.profiles_json,
+      active_profile_id = EXCLUDED.active_profile_id,
+      voice_chat_enabled = EXCLUDED.voice_chat_enabled,
+      human_voice = EXCLUDED.human_voice,
+      updated_at = NOW()
+  `);
+
+  const [userRow] = await db
+    .select({ name: user.name })
+    .from(user)
+    .where(eq(user.id, session.user.id))
+    .limit(1);
+
+  response.json({
+    ok: true,
+    name: userRow?.name ?? session.user.name,
+    profiles,
+    activeProfileId,
+    voiceChatEnabled,
+    humanVoice,
+  });
+});
 
 router.get("/user/preferences", requireSession, async (_request, response) => {
   response.setHeader("Cache-Control", "private, no-store");
