@@ -99,13 +99,38 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   });
 
   const [activeId, setActiveId] = useState<string>(() => loadScopedActiveId(userScope));
+  const [serverHydratedScope, setServerHydratedScope] = useState<string | null>(null);
 
-  // Reload isolated profile list whenever user changes
+  // Reload isolated profile list whenever user changes & hydrate from Postgres when signed in
   useEffect(() => {
     purgeLegacyUnscopedStorage();
     setProfiles(loadScopedProfiles(userScope));
     setActiveId(loadScopedActiveId(userScope));
-  }, [userScope]);
+    if (!userId) {
+      setServerHydratedScope("guest");
+      return;
+    }
+    let cancelled = false;
+    setServerHydratedScope(null);
+    fetch("/api/user/profile-settings", { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data?.profiles) && data.profiles.length > 0) {
+          setProfiles(data.profiles);
+        }
+        if (typeof data?.activeProfileId === "string" && data.activeProfileId) {
+          setActiveId(data.activeProfileId);
+        }
+        setServerHydratedScope(userScope);
+      })
+      .catch(() => {
+        if (!cancelled) setServerHydratedScope(userScope);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, userScope]);
 
   const activeProfile = useMemo(() => {
     return profiles.find((p) => p.id === activeId) || profiles[0] || buildDefaultProfiles(userScope)[0];
@@ -124,6 +149,19 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(`familyflix:active-profile-id:${userScope}`, activeProfile.id);
     } catch {}
   }, [activeProfile.id, userScope]);
+
+  useEffect(() => {
+    if (!userId || serverHydratedScope !== userScope) return;
+    fetch("/api/user/profile-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        profiles,
+        activeProfileId: activeProfile.id,
+      }),
+    }).catch(() => {});
+  }, [userId, userScope, serverHydratedScope, profiles, activeProfile.id]);
 
   function switchProfile(id: string) {
     const target = profiles.find((p) => p.id === id);

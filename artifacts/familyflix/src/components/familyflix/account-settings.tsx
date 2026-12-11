@@ -101,11 +101,48 @@ export function AccountSettingsPage() {
   const [activeTab, setActiveTab] = useState<"profiles" | "vip" | "downloads" | "security" | "history" | "privacy">("profiles");
 
   // Form states
+  const [displayName, setDisplayName] = useState(user?.name || "");
+  const [nameStatus, setNameStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [nameSaving, setNameSaving] = useState(false);
+
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordStatus, setPasswordStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [passwordLoading, setPasswordLoading] = useState(false);
+
+  useEffect(() => {
+    if (user?.name) setDisplayName(user.name);
+  }, [user?.name]);
+
+  async function handleDisplayNameSave(e: React.FormEvent) {
+    e.preventDefault();
+    setNameStatus(null);
+    const trimmed = displayName.trim();
+    if (trimmed.length < 2) {
+      setNameStatus({ type: "error", message: "Display name must be at least 2 characters." });
+      return;
+    }
+    setNameSaving(true);
+    try {
+      const res = await fetch("/api/user/profile-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || "Could not update display name.");
+      }
+      await authClient.updateUser({ name: trimmed }).catch(() => {});
+      setNameStatus({ type: "success", message: "Display name saved!" });
+    } catch (err: any) {
+      setNameStatus({ type: "error", message: err?.message || "Failed to save display name." });
+    } finally {
+      setNameSaving(false);
+    }
+  }
 
   // Clear states
   const [historyCleared, setHistoryCleared] = useState(false);
@@ -131,12 +168,17 @@ export function AccountSettingsPage() {
 
     setPasswordLoading(true);
     try {
-      // Better auth change password
-      await authClient.changePassword({
+      const result = await authClient.changePassword({
         currentPassword: oldPassword,
         newPassword: newPassword,
         revokeOtherSessions: true,
       });
+      if ((result as { error?: { message?: string } } | undefined)?.error) {
+        throw new Error(
+          (result as { error?: { message?: string } }).error?.message ||
+            "Failed to update password. Please check your current password."
+        );
+      }
       setPasswordStatus({ type: "success", message: "Password updated successfully!" });
       setOldPassword("");
       setNewPassword("");
@@ -690,8 +732,54 @@ export function AccountSettingsPage() {
 
       {/* TAB CONTENT: SECURITY & PASSWORD */}
       {activeTab === "security" && (
-        <div className="rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-xl max-w-xl">
-          <h3 className="text-base font-bold text-white mb-1">Change Password</h3>
+        <div className="space-y-6 max-w-xl">
+          {user && (
+            <div className="rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-xl">
+              <h3 className="text-base font-bold text-white mb-1">Account Display Name</h3>
+              <p className="text-xs text-white/50 mb-4">
+                Update the primary display name saved to your FamilyFlix account.
+              </p>
+              <form onSubmit={handleDisplayNameSave} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-white/70 mb-1.5">
+                    Display Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={80}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Your display name"
+                    className="w-full rounded-xl border border-white/15 bg-black/50 px-4 py-2.5 text-xs text-white outline-none focus:border-purple-400"
+                  />
+                </div>
+                {nameStatus && (
+                  <div
+                    className={cn(
+                      "rounded-xl p-3 text-xs font-semibold",
+                      nameStatus.type === "success"
+                        ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    )}
+                  >
+                    {nameStatus.message}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={nameSaving}
+                  className="rounded-xl bg-purple-600 px-6 py-2.5 text-xs font-bold text-white shadow-lg shadow-purple-600/30 hover:bg-purple-500 transition disabled:opacity-50"
+                >
+                  {nameSaving ? "Saving..." : "Save Name"}
+                </button>
+              </form>
+            </div>
+          )}
+
+          <div className="rounded-3xl border border-white/10 bg-[#12161b] p-6 shadow-xl">
+            <h3 className="text-base font-bold text-white mb-1">Change Password</h3>
           <p className="text-xs text-white/50 mb-6">
             Update your account password. Must be at least 10 characters long.
           </p>
@@ -762,6 +850,7 @@ export function AccountSettingsPage() {
               {passwordLoading ? "Updating..." : "Update Password"}
             </button>
           </form>
+        </div>
         </div>
       )}
 
